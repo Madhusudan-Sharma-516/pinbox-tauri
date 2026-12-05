@@ -4,7 +4,7 @@ use base64::Engine;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
@@ -14,6 +14,7 @@ use tauri::{
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
 
 #[derive(Clone)]
@@ -23,6 +24,7 @@ struct RuntimeSettings {
     unfocused_capture_mode: String,
     popup_position: String,
     minimize_to_tray: bool,
+    global_hotkey: String,
 }
 
 impl Default for RuntimeSettings {
@@ -33,6 +35,7 @@ impl Default for RuntimeSettings {
             unfocused_capture_mode: "notify".to_string(),
             popup_position: "bottom-right".to_string(),
             minimize_to_tray: true,
+            global_hotkey: "Ctrl+Shift+P".to_string(),
         }
     }
 }
@@ -42,6 +45,7 @@ struct AppState {
     settings: Mutex<RuntimeSettings>,
     last_clipboard_text: Mutex<String>,
     dismissed_url: Mutex<String>,
+    db_lock: Mutex<()>,
 }
 
 #[derive(Serialize)]
@@ -74,6 +78,21 @@ struct ClipboardCapturedPayload {
     category_label: String,
     sub_type: Option<String>,
     domain: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReminderFiredPayload {
+    id: String,
+    title: String,
+    url: String,
+}
+
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn pinbox_dirs(app: &AppHandle) -> Result<(PathBuf, PathBuf, PathBuf), String> {
@@ -135,6 +154,29 @@ fn sync_settings_from_json(state: &AppState, raw: &str) {
     if let Some(v) = s.get("minimizeToTray").and_then(|v| v.as_bool()) {
         guard.minimize_to_tray = if migrated { v } else { true };
     }
+    if let Some(v) = s.get("globalHotkey").and_then(|v| v.as_str()) {
+        guard.global_hotkey = v.to_string();
+    }
+}
+
+fn apply_global_shortcut(app: &AppHandle, hotkey_str: &str) -> Result<(), String> {
+    let manager = app.global_shortcut();
+    let _ = manager.unregister_all();
+
+    let trimmed = hotkey_str.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("off") || trimmed.eq_ignore_ascii_case("none") {
+        return Ok(());
+    }
+
+    let shortcut: Shortcut = trimmed
+        .parse()
+        .map_err(|e| format!("Invalid shortcut '{trimmed}': {e}"))?;
+
+    manager
+        .register(shortcut)
+        .map_err(|e| format!("Could not register shortcut '{trimmed}' (may be in use): {e}"))?;
+
+    Ok(())
 }
 
 fn show_and_focus_main(app: &AppHandle) {
@@ -192,7 +234,7 @@ fn open_quick_save_popup_internal(
         *pending = Some(capture_data.clone());
     }
 
-    let (phys_x, phys_y, scale) = compute_popup_physical_coords(app, position, 300.0, 104.0, 12.0);
+    let (phys_x, phys_y, scale) = compute_popup_physical_coords(app, position, 312.0, 136.0, 12.0);
 
     if let Some(existing) = app.get_webview_window("quick-save") {
         let _ = existing.set_position(Position::Physical(PhysicalPosition::new(phys_x, phys_y)));
@@ -206,9 +248,9 @@ fn open_quick_save_popup_internal(
 
     WebviewWindowBuilder::new(app, "quick-save", WebviewUrl::App("popup.html".into()))
         .title("PinBox Quick Save")
-        .inner_size(300.0, 104.0)
-        .min_inner_size(300.0, 104.0)
-        .max_inner_size(300.0, 104.0)
+        .inner_size(312.0, 136.0)
+        .min_inner_size(312.0, 136.0)
+        .max_inner_size(312.0, 136.0)
         .position(logical_x, logical_y)
         .decorations(false)
         .resizable(false)
@@ -224,13 +266,10 @@ fn open_quick_save_popup_internal(
     Ok(())
 }
 
-fn show_clickable_notification_internal(
-    app: AppHandle,
-    capture_data: serde_json::Value,
-    title: String,
-    body: String,
-    pos: String,
-) -> Result<(), String> {
+fn spawn_windows_balloon_notification<F>(title: String, body: String, on_click: F)
+where
+    F: FnOnce() + Send + 'static,
+{
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -258,13 +297,13 @@ $ni.add_BalloonTipClosed({{
   $ctx.ExitThread()
 }})
 $timer = New-Object System.Windows.Forms.Timer
-$timer.Interval = 8500
+$timer.Interval = 9000
 $timer.add_Tick({{
   $timer.Stop()
   $ctx.ExitThread()
 }})
 $timer.Start()
-$ni.ShowBalloonTip(8000, $t, $b, [System.Windows.Forms.ToolTipIcon]::Info)
+$ni.ShowBalloonTip(8500, $t, $b, [System.Windows.Forms.ToolTipIcon]::Info)
 [System.Windows.Forms.Application]::Run($ctx)
 $timer.Dispose()
 $ni.Visible = $false
@@ -294,17 +333,74 @@ if ($script:clicked) {{ exit 10 }} else {{ exit 0 }}
 
             if let Ok(exit) = status {
                 if exit.code() == Some(10) {
-                    let _ = open_quick_save_popup_internal(&app, capture_data, &pos);
+                    on_click();
                 }
             }
         });
-        return Ok(());
     }
 
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (title, body);
-        open_quick_save_popup_internal(&app, capture_data, &pos)
+        on_click();
+    }
+}
+
+fn show_clickable_notification_internal(
+    app: AppHandle,
+    capture_data: serde_json::Value,
+    title: String,
+    body: String,
+    pos: String,
+) -> Result<(), String> {
+    spawn_windows_balloon_notification(title, body, move || {
+        let _ = open_quick_save_popup_internal(&app, capture_data, &pos);
+    });
+    Ok(())
+}
+
+async fn trigger_hotkey_capture(app: AppHandle) {
+    let settings = app
+        .state::<AppState>()
+        .settings
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
+    let clip_text = app.clipboard().read_text().ok().unwrap_or_default();
+    if let Some(url) = metadata::extract_url_from_text(&clip_text) {
+        let cat = metadata::categorize_url(&url);
+        let meta = match metadata::fetch_link_metadata_impl(&url).await {
+            Ok(m) => m,
+            Err(_) => metadata::LinkMetadataResult {
+                url: url.clone(),
+                category_id: cat.category_id,
+                category_label: cat.category_label,
+                sub_type: cat.sub_type,
+                domain: cat.domain.clone(),
+                title: if cat.domain.is_empty() {
+                    url.clone()
+                } else {
+                    cat.domain
+                },
+                description: String::new(),
+                image_url: String::new(),
+            },
+        };
+
+        let payload = serde_json::json!({
+            "url": meta.url,
+            "categoryId": meta.category_id,
+            "subType": meta.sub_type,
+            "domain": meta.domain,
+            "title": meta.title,
+            "description": meta.description,
+            "imageUrl": meta.image_url,
+            "defaultGroupId": ""
+        });
+        let _ = open_quick_save_popup_internal(&app, payload, &settings.popup_position);
+    } else {
+        show_and_focus_main(&app);
     }
 }
 
@@ -409,9 +505,105 @@ async fn handle_background_captured_url(app: AppHandle, url: String) {
     }
 }
 
+fn check_due_reminders(app: &AppHandle) {
+    let Ok((_, _, db_path)) = pinbox_dirs(app) else {
+        return;
+    };
+
+    let due_items: Vec<(String, String, String)> = {
+        let state = app.state::<AppState>();
+        let Ok(_guard) = state.db_lock.lock() else {
+            return;
+        };
+        let Ok(raw) = std::fs::read_to_string(&db_path) else {
+            return;
+        };
+        let Ok(mut db) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return;
+        };
+
+        let now = now_epoch_ms();
+        let mut fired = Vec::new();
+        let mut changed = false;
+
+        if let Some(links) = db.get_mut("links").and_then(|v| v.as_array_mut()) {
+            for link in links.iter_mut() {
+                let is_deleted = link
+                    .get("deletedAt")
+                    .and_then(|v| v.as_i64())
+                    .map(|t| t > 0)
+                    .unwrap_or(false);
+                if is_deleted {
+                    continue;
+                }
+                let remind_at = link.get("remindAt").and_then(|v| v.as_i64()).unwrap_or(0);
+                let reminded_at = link.get("remindedAt").and_then(|v| v.as_i64()).unwrap_or(0);
+                if remind_at > 0 && remind_at <= now && reminded_at == 0 {
+                    let id = link
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let title = link
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Saved Link")
+                        .to_string();
+                    let url = link
+                        .get("url")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    if !url.is_empty() {
+                        if let Some(obj) = link.as_object_mut() {
+                            obj.insert("remindedAt".to_string(), serde_json::json!(now));
+                            changed = true;
+                            fired.push((id, title, url));
+                        }
+                    }
+                }
+            }
+        }
+
+        if changed {
+            if let Ok(updated) = serde_json::to_string_pretty(&db) {
+                let _ = std::fs::write(&db_path, updated);
+            }
+        }
+        fired
+    };
+
+    for (id, title, url) in due_items {
+        let _ = app.emit_to(
+            "main",
+            "pinbox:reminder-fired",
+            ReminderFiredPayload {
+                id,
+                title: title.clone(),
+                url: url.clone(),
+            },
+        );
+        let app_for_click = app.clone();
+        let url_for_click = url.clone();
+        let notif_title = "PinBox Reminder · Read Later".to_string();
+        let notif_body = format!("{title}\nClick here to open saved link");
+        spawn_windows_balloon_notification(notif_title, notif_body, move || {
+            let _ = app_for_click
+                .opener()
+                .open_url(url_for_click.as_str(), None::<&str>);
+        });
+    }
+}
+
 async fn background_clipboard_loop(app: AppHandle) {
+    let mut tick: u64 = 14; // check due reminders quickly ~1s after startup
     loop {
         tokio::time::sleep(Duration::from_millis(800)).await;
+        tick = tick.wrapping_add(1);
+
+        if tick % 15 == 0 {
+            check_due_reminders(&app);
+        }
 
         let auto_capture = app
             .state::<AppState>()
@@ -483,6 +675,7 @@ fn get_storage_info(app: AppHandle) -> Result<StorageInfo, String> {
 #[tauri::command]
 fn load_db_text(app: AppHandle, state: State<AppState>) -> Result<Option<String>, String> {
     let (_, _, db_path) = pinbox_dirs(&app)?;
+    let _guard = state.db_lock.lock().map_err(|e| e.to_string())?;
     match std::fs::read_to_string(&db_path) {
         Ok(raw) => {
             sync_settings_from_json(&state, &raw);
@@ -496,6 +689,7 @@ fn load_db_text(app: AppHandle, state: State<AppState>) -> Result<Option<String>
 #[tauri::command]
 fn save_db_text(app: AppHandle, state: State<AppState>, content: String) -> Result<(), String> {
     let (_, _, db_path) = pinbox_dirs(&app)?;
+    let _guard = state.db_lock.lock().map_err(|e| e.to_string())?;
     sync_settings_from_json(&state, &content);
     std::fs::write(&db_path, content).map_err(|e| format!("Failed to write db.json: {e}"))
 }
@@ -727,6 +921,15 @@ fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn set_global_hotkey(app: AppHandle, state: State<AppState>, hotkey: String) -> Result<(), String> {
+    apply_global_shortcut(&app, &hotkey)?;
+    if let Ok(mut guard) = state.settings.lock() {
+        guard.global_hotkey = hotkey;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn quit_app(app: AppHandle) {
     app.exit(0);
 }
@@ -744,11 +947,24 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state == ShortcutState::Pressed {
+                        let app_clone = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            trigger_hotkey_capture(app_clone).await;
+                        });
+                    }
+                })
+                .build(),
+        )
         .manage(AppState {
             pending_popup: Mutex::new(None),
             settings: Mutex::new(RuntimeSettings::default()),
             last_clipboard_text: Mutex::new(String::new()),
             dismissed_url: Mutex::new(String::new()),
+            db_lock: Mutex::new(()),
         })
         .setup(|app| {
             // Load persisted settings from db.json before starting background watcher
@@ -757,6 +973,15 @@ pub fn run() {
                     sync_settings_from_json(&app.state::<AppState>(), &raw);
                 }
             }
+
+            // Register configured global hotkey (default: Ctrl+Shift+P)
+            let initial_hotkey = app
+                .state::<AppState>()
+                .settings
+                .lock()
+                .map(|g| g.global_hotkey.clone())
+                .unwrap_or_else(|_| "Ctrl+Shift+P".to_string());
+            let _ = apply_global_shortcut(app.handle(), &initial_hotkey);
 
             // Initialize clipboard baseline so pre-existing clipboard text isn't auto-captured at startup
             if let Ok(initial_clip) = app.clipboard().read_text() {
@@ -813,7 +1038,7 @@ pub fn run() {
                 show_and_focus_main(app.handle());
             }
 
-            // Start native Rust background clipboard watcher (runs even when window is hidden/closed to tray)
+            // Start native Rust background clipboard + reminder watcher
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 background_clipboard_loop(app_handle).await;
@@ -863,6 +1088,7 @@ pub fn run() {
             show_clickable_notification,
             get_autostart_enabled,
             set_autostart_enabled,
+            set_global_hotkey,
             quit_app,
         ])
         .build(tauri::generate_context!())

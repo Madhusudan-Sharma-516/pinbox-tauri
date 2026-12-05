@@ -252,11 +252,152 @@ function extractYouTubeId(url) {
   return null;
 }
 
+function computeReminderTimestamp(preset, customDateTime = '') {
+  const now = new Date();
+  if (!preset || preset === 'none') return null;
+  if (preset === '3h') return Date.now() + 3 * 3600 * 1000;
+  if (preset === 'tomorrow') {
+    const d = new Date(now);
+    d.setDate(d.getDate() + 1);
+    d.setHours(9, 0, 0, 0);
+    return d.getTime();
+  }
+  if (preset === 'weekend') {
+    const d = new Date(now);
+    const day = d.getDay(); // 0=Sun .. 6=Sat
+    let addDays = (6 - day + 7) % 7;
+    if (addDays === 0 && d.getHours() >= 10) addDays = 7;
+    d.setDate(d.getDate() + addDays);
+    d.setHours(10, 0, 0, 0);
+    return d.getTime();
+  }
+  if (preset === 'nextweek') {
+    const d = new Date(now);
+    d.setDate(d.getDate() + 7);
+    d.setHours(9, 0, 0, 0);
+    return d.getTime();
+  }
+  if (preset === 'custom' && customDateTime) {
+    const ts = new Date(customDateTime).getTime();
+    return Number.isFinite(ts) && ts > Date.now() ? ts : null;
+  }
+  return null;
+}
+
+const GLYPH_CATEGORY_AFFINITY = {
+  video: ['youtube', 'twitch'],
+  film: ['youtube', 'twitch'],
+  camera: ['instagram', 'tiktok', 'pinterest', 'facebook'],
+  code: ['github'],
+  cpu: ['github', 'article'],
+  rocket: ['github', 'design'],
+  sparkles: ['design', 'pinterest'],
+  palette: ['design', 'pinterest'],
+  music: ['spotify'],
+  shopping: ['shopping'],
+  dollar: ['shopping'],
+  book: ['article'],
+  newspaper: ['article'],
+  graduation: ['article', 'youtube'],
+  gamepad: ['twitch']
+};
+
+const FOLDER_KEYWORD_ALIASES = {
+  watch: ['youtube', 'video', 'short', 'twitch', 'film', 'tutorial'],
+  later: ['youtube', 'article', 'video'],
+  social: ['instagram', 'tiktok', 'twitter', 'reddit', 'facebook', 'reel', 'post'],
+  reels: ['instagram', 'tiktok', 'reel', 'short'],
+  dev: ['github', 'code', 'api', 'docs', 'dev.to', 'stackoverflow', 'npm', 'rust', 'react'],
+  tools: ['github', 'design', 'figma', 'codepen', 'tool', 'app'],
+  inspo: ['design', 'dribbble', 'behance', 'pinterest', 'ui', 'inspiration'],
+  inspiration: ['design', 'dribbble', 'behance', 'pinterest', 'ui', 'concept'],
+  design: ['design', 'figma', 'dribbble', 'behance', 'canva'],
+  music: ['spotify', 'song', 'album', 'playlist', 'podcast'],
+  shop: ['shopping', 'amazon', 'flipkart', 'ebay', 'etsy', 'buy', 'deal'],
+  shopping: ['shopping', 'amazon', 'flipkart', 'ebay', 'etsy', 'buy', 'deal'],
+  read: ['article', 'medium', 'substack', 'wikipedia', 'blog', 'news'],
+  articles: ['article', 'medium', 'substack', 'blog'],
+  recipe: ['recipe', 'food', 'cook', 'kitchen', 'bake'],
+  recipes: ['recipe', 'food', 'cook', 'kitchen', 'bake'],
+  travel: ['travel', 'trip', 'flight', 'hotel', 'vacation'],
+  gaming: ['twitch', 'game', 'gaming', 'steam']
+};
+
+function suggestFolderForLink(linkMeta, groups = [], existingLinks = []) {
+  if (!linkMeta || !Array.isArray(groups) || groups.length === 0) return null;
+
+  const activeLinks = existingLinks.filter(l => !l.deletedAt);
+  const hay = [
+    linkMeta.categoryId,
+    linkMeta.subType || '',
+    linkMeta.domain || '',
+    linkMeta.title || '',
+    linkMeta.description || '',
+    linkMeta.url || ''
+  ].join(' ').toLowerCase();
+
+  let best = null;
+
+  for (const g of groups) {
+    let score = 0;
+    let reason = '';
+
+    // 1. Domain history in this folder
+    if (linkMeta.domain) {
+      const domainHits = activeLinks.filter(l => l.groupId === g.id && l.domain === linkMeta.domain).length;
+      if (domainHits > 0) {
+        score += domainHits * 10;
+        reason = `Previously saved ${linkMeta.domain} here`;
+      }
+    }
+
+    // 2. Category history in this folder
+    const catHits = activeLinks.filter(l => l.groupId === g.id && l.categoryId === linkMeta.categoryId).length;
+    if (catHits > 0) {
+      score += Math.min(catHits * 3, 12);
+      if (!reason) reason = `Matches your ${linkMeta.categoryId} links`;
+    }
+
+    // 3. Icon affinity
+    const iconCats = GLYPH_CATEGORY_AFFINITY[g.icon] || [];
+    if (iconCats.includes(linkMeta.categoryId)) {
+      score += 11;
+      if (!reason) reason = `Matches "${g.name}" folder`;
+    }
+
+    // 4. Folder name & alias keyword matching
+    const tokens = String(g.name || '')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(t => t.length >= 3 && !['and', 'the', 'for', 'with'].includes(t));
+
+    for (const tok of tokens) {
+      if (hay.includes(tok)) {
+        score += 14;
+        reason = `Matches "${tok}"`;
+      }
+      const aliases = FOLDER_KEYWORD_ALIASES[tok];
+      if (aliases && aliases.some(a => hay.includes(a))) {
+        score += 10;
+        if (!reason) reason = `Smart match for "${g.name}"`;
+      }
+    }
+
+    if (score >= 8 && (!best || score > best.score)) {
+      best = { groupId: g.id, groupName: g.name, score, reason };
+    }
+  }
+
+  return best;
+}
+
 window.LinkCategorizer = {
   CATEGORIES,
   extractUrlFromText,
   normalizeUrl,
   getHostname,
   categorizeUrl,
-  extractYouTubeId
+  extractYouTubeId,
+  computeReminderTimestamp,
+  suggestFolderForLink
 };

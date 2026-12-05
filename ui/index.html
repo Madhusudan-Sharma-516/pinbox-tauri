@@ -60,6 +60,16 @@
             <span class="nav-label">Uncategorized</span>
             <span class="nav-count" id="countInbox">0</span>
           </button>
+          <button class="nav-item" data-nav="reminders">
+            <span class="nav-icon" data-icon="bell"></span>
+            <span class="nav-label">Reminders</span>
+            <span class="nav-count" id="countReminders">0</span>
+          </button>
+          <button class="nav-item" data-nav="trash">
+            <span class="nav-icon" data-icon="trash"></span>
+            <span class="nav-label">Trash</span>
+            <span class="nav-count" id="countTrash">0</span>
+          </button>
         </div>
 
         <!-- Folder Groups -->
@@ -282,10 +292,25 @@
 
         <div class="form-group">
           <div class="label-row">
-            <label>Save Inside Folder Group</label>
+            <label>Save Inside Folder Group <span class="suggest-pill hidden" id="modalSuggestBadge"></span></label>
             <button type="button" class="link-btn" id="btnQuickNewGroupInModal">+ New Group</button>
           </div>
           <div class="folder-chips" id="modalFolderChips"></div>
+        </div>
+
+        <div class="form-group">
+          <label for="linkReminderPreset">Remind Me ("Read Later") <span class="opt">(optional notification)</span></label>
+          <div class="reminder-row">
+            <select id="linkReminderPreset" class="select-control">
+              <option value="none">No Reminder</option>
+              <option value="3h">Later Today (+3 hours)</option>
+              <option value="tomorrow">Tomorrow (9:00 AM)</option>
+              <option value="weekend">This Weekend (Sat 10:00 AM)</option>
+              <option value="nextweek">Next Week (+7 days)</option>
+              <option value="custom">Custom Date &amp; Time...</option>
+            </select>
+            <input type="datetime-local" id="linkReminderCustom" class="select-control hidden" />
+          </div>
         </div>
 
         <div class="modal-footer">
@@ -426,6 +451,33 @@
 
         <div class="setting-row">
           <div>
+            <div class="setting-title">Global Quick-Save Hotkey</div>
+            <div class="setting-desc">Capture copied link (or open PinBox) from anywhere in Windows.</div>
+          </div>
+          <select id="setGlobalHotkey" class="select-control">
+            <option value="Ctrl+Shift+P">Ctrl + Shift + P</option>
+            <option value="Ctrl+Shift+L">Ctrl + Shift + L</option>
+            <option value="Alt+Shift+P">Alt + Shift + P</option>
+            <option value="Alt+Shift+S">Alt + Shift + S</option>
+            <option value="off">Disabled</option>
+          </select>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Trash Auto-Delete Retention</div>
+            <div class="setting-desc">Automatically permanently delete trashed links after selected days.</div>
+          </div>
+          <select id="setTrashRetention" class="select-control">
+            <option value="7">After 7 Days</option>
+            <option value="15">After 15 Days</option>
+            <option value="30">After 30 Days</option>
+            <option value="0">Never (Manual Only)</option>
+          </select>
+        </div>
+
+        <div class="setting-row">
+          <div>
             <div class="setting-title">Low-Quality Thumbnail Compression</div>
             <div class="setting-desc">Automatically downscale and compress thumbnails locally to save space.</div>
           </div>
@@ -447,6 +499,52 @@
             <button type="button" class="btn btn-secondary btn-sm" id="btnExportBackup">Export JSON</button>
             <button type="button" class="btn btn-secondary btn-sm" id="btnImportBackup">Import JSON</button>
           </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Link Details Modal -->
+  <div class="modal-backdrop hidden" id="detailsModalBackdrop">
+    <div class="modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="detailsModalTitle">
+      <div class="modal-header">
+        <div class="details-header-left">
+          <span class="cat-badge" id="detailsCatBadge">Web Link</span>
+          <span class="details-domain" id="detailsDomain"></span>
+        </div>
+        <div class="details-header-right">
+          <button type="button" class="icon-btn" id="btnDetailsFav" title="Toggle Favorite">
+            <span data-icon="star"></span>
+          </button>
+          <button type="button" class="icon-btn" id="btnCloseDetailsModal" title="Close">
+            <span data-icon="close"></span>
+          </button>
+        </div>
+      </div>
+
+      <div class="modal-body details-body">
+        <div class="details-hero" id="detailsHero"></div>
+        <h2 class="details-title" id="detailsModalTitle"></h2>
+        <div class="details-url-box">
+          <a href="#" class="details-url-link" id="detailsUrlLink"></a>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnDetailsCopy">Copy URL</button>
+        </div>
+        <div class="details-reason hidden" id="detailsReasonBox"></div>
+        <div class="details-desc hidden" id="detailsDescBox"></div>
+        <div class="details-meta-grid" id="detailsMetaGrid"></div>
+      </div>
+
+      <div class="modal-footer details-footer">
+        <div class="modal-footer-btns">
+          <button type="button" class="btn btn-danger btn-sm" id="btnDetailsTrash">Move to Trash</button>
+          <button type="button" class="btn btn-secondary btn-sm hidden" id="btnDetailsRestore">Restore</button>
+        </div>
+        <div class="modal-footer-btns">
+          <button type="button" class="btn btn-secondary" id="btnDetailsEdit">Edit</button>
+          <button type="button" class="btn btn-primary" id="btnDetailsOpen">
+            <span class="btn-icon" data-icon="external"></span>
+            <span>Open Link</span>
+          </button>
         </div>
       </div>
     </div>

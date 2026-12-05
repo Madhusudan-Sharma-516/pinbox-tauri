@@ -2,26 +2,36 @@
 
 const GROUP_COLORS = [
   '#6366F1', // Indigo
-  '#EC4899', // Pink
-  '#EF4444', // Red
-  '#F59E0B', // Amber
-  '#10B981', // Emerald
+  '#3B82F6', // Blue
+  '#0EA5E9', // Sky
   '#06B6D4', // Cyan
+  '#14B8A6', // Teal
+  '#10B981', // Emerald
+  '#22C55E', // Green
+  '#84CC16', // Lime
+  '#F59E0B', // Amber
+  '#F97316', // Orange
+  '#FB7185', // Coral
+  '#EF4444', // Red
+  '#EC4899', // Pink
+  '#D946EF', // Fuchsia
   '#8B5CF6', // Violet
   '#64748B'  // Slate
 ];
 
 const state = {
-  nav: { type: 'overview', value: null }, // overview | all | favorites | inbox | group | category
+  nav: { type: 'overview', value: null }, // overview | all | favorites | inbox | reminders | trash | group | category
   search: '',
   sort: 'newest',
   selectedGroupInModal: null,
+  modalGroupUserPicked: false,
   selectedGroupColor: GROUP_COLORS[0],
   selectedGroupGlyph: 'folder',
   modalDraftMeta: {
     imageUrl: '',
     fetchedForUrl: ''
   },
+  activeDetailsId: null,
   clipboard: {
     lastText: '',
     activeCapture: null, // { url, categoryId, subType, domain, title, description, imageUrl }
@@ -31,8 +41,23 @@ const state = {
   miniToastTimer: null
 };
 
-const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
-const getAppWindow = () => window.__TAURI__.window.getCurrentWindow();
+const hasTauri = () => Boolean(window.__TAURI__?.core?.invoke);
+const invoke = (cmd, args) => {
+  if (!hasTauri()) {
+    if (cmd === 'open_external_url' && args?.url) {
+      window.open(args.url, '_blank', 'noopener,noreferrer');
+    } else if (cmd === 'write_clipboard_text' && args?.text && navigator.clipboard?.writeText) {
+      return navigator.clipboard.writeText(args.text).catch(() => {});
+    } else if (cmd === 'read_clipboard_text' && navigator.clipboard?.readText) {
+      return navigator.clipboard.readText().catch(() => '');
+    } else if (cmd === 'confirm_dialog') {
+      return Promise.resolve(window.confirm(args?.message || 'Confirm?'));
+    }
+    return Promise.resolve(null);
+  }
+  return window.__TAURI__.core.invoke(cmd, args);
+};
+const getAppWindow = () => window.__TAURI__?.window?.getCurrentWindow?.() || null;
 
 // ---------- Helpers ----------
 
@@ -63,6 +88,38 @@ function formatRelativeTime(ts) {
   const days = Math.floor(hrs / 24);
   if (days < 7) return `${days}d ago`;
   return new Date(ts).toLocaleDateString();
+}
+
+function formatReminderLabel(remindAt, remindedAt) {
+  if (!remindAt || remindAt <= 0) return '';
+  if (remindedAt) return 'Reminded';
+  const diff = remindAt - Date.now();
+  if (diff <= 0) return 'Due now';
+  const d = new Date(remindAt);
+  const timeStr = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (diff < 24 * 3600 * 1000 && d.getDate() === new Date().getDate()) {
+    return `Today ${timeStr}`;
+  }
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  if (d.getDate() === tomorrow.getDate() && d.getMonth() === tomorrow.getMonth()) {
+    return `Tomorrow ${timeStr}`;
+  }
+  return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${timeStr}`;
+}
+
+function formatTrashRemaining(deletedAt) {
+  const days = Number(window.VaultStorage.db.settings.trashRetentionDays ?? 15);
+  if (!days || days <= 0) return 'Kept in Trash';
+  const msLeft = deletedAt + days * 24 * 3600 * 1000 - Date.now();
+  const daysLeft = Math.max(1, Math.ceil(msLeft / (24 * 3600 * 1000)));
+  return `Auto-deletes in ${daysLeft}d`;
+}
+
+function toLocalDateTimeInputValue(ts) {
+  const d = new Date(ts);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 function showMiniToast(message) {
@@ -112,19 +169,24 @@ function renderAll() {
 }
 
 function renderStorageFooter() {
-  const count = window.VaultStorage.db.links.length;
+  const count = window.VaultStorage.getActiveLinks().length;
   const totalBytes = window.VaultStorage.getTotalThumbBytes();
   document.getElementById('storageStats').textContent =
     `${count} ${count === 1 ? 'link' : 'links'} · ${formatBytes(totalBytes)} thumbs`;
 }
 
 function renderSidebar() {
-  const { links, groups } = window.VaultStorage.db;
+  const activeLinks = window.VaultStorage.getActiveLinks();
+  const trashedLinks = window.VaultStorage.getTrashedLinks();
+  const reminderLinks = window.VaultStorage.getPendingReminders();
+  const { groups } = window.VaultStorage.db;
 
-  document.getElementById('countAllOverview').textContent = links.length;
-  document.getElementById('countAll').textContent = links.length;
-  document.getElementById('countFavorites').textContent = links.filter(l => l.favorite).length;
-  document.getElementById('countInbox').textContent = links.filter(l => !l.groupId).length;
+  document.getElementById('countAllOverview').textContent = activeLinks.length;
+  document.getElementById('countAll').textContent = activeLinks.length;
+  document.getElementById('countFavorites').textContent = activeLinks.filter(l => l.favorite).length;
+  document.getElementById('countInbox').textContent = activeLinks.filter(l => !l.groupId).length;
+  document.getElementById('countReminders').textContent = reminderLinks.length;
+  document.getElementById('countTrash').textContent = trashedLinks.length;
 
   // Library active state
   document.querySelectorAll('.nav-item[data-nav]').forEach((btn) => {
@@ -138,7 +200,7 @@ function renderSidebar() {
     groupsEl.innerHTML = `<div style="padding: 6px 12px; font-size: 12px; color: var(--text-muted);">No folders yet</div>`;
   } else {
     groupsEl.innerHTML = groups.map((g) => {
-      const count = links.filter(l => l.groupId === g.id).length;
+      const count = activeLinks.filter(l => l.groupId === g.id).length;
       const isActive = state.nav.type === 'group' && state.nav.value === g.id;
       return `
         <button class="nav-item ${isActive ? 'active' : ''}" data-group-id="${esc(g.id)}">
@@ -175,7 +237,7 @@ function renderSidebar() {
 
   // Categories list
   const catCounts = {};
-  for (const link of links) {
+  for (const link of activeLinks) {
     catCounts[link.categoryId] = (catCounts[link.categoryId] || 0) + 1;
   }
 
@@ -233,6 +295,34 @@ function renderViewHeader() {
     title = 'Uncategorized';
     subtitle = 'Saved links not yet placed inside a folder group.';
     badgeIcon = window.AppIcons.inbox;
+  } else if (type === 'reminders') {
+    title = 'Reminders';
+    subtitle = 'Links scheduled for "Read Later" notifications.';
+    badgeBg = 'rgba(99, 102, 241, 0.16)';
+    badgeColor = 'var(--accent)';
+    badgeIcon = window.AppIcons.bell;
+  } else if (type === 'trash') {
+    const retDays = Number(window.VaultStorage.db.settings.trashRetentionDays ?? 15);
+    const hasTrashed = window.VaultStorage.getTrashedLinks().length > 0;
+    title = 'Trash';
+    subtitle = retDays > 0
+      ? `Deleted links are automatically permanently removed after ${retDays} days.`
+      : 'Deleted links stay here until you delete them permanently.';
+    badgeBg = 'rgba(239, 68, 68, 0.14)';
+    badgeColor = '#f87171';
+    badgeIcon = window.AppIcons.trash;
+    actionsHtml = `
+      <select id="trashRetentionSelect" class="select-control select-sm" title="Auto-delete retention">
+        <option value="7" ${retDays === 7 ? 'selected' : ''}>Auto-delete: 7 days</option>
+        <option value="15" ${retDays === 15 ? 'selected' : ''}>Auto-delete: 15 days</option>
+        <option value="30" ${retDays === 30 ? 'selected' : ''}>Auto-delete: 30 days</option>
+        <option value="0" ${retDays === 0 ? 'selected' : ''}>Auto-delete: Never</option>
+      </select>
+      <button class="btn btn-danger btn-sm" id="btnEmptyTrash" ${hasTrashed ? '' : 'disabled'}>
+        <span class="btn-icon">${window.AppIcons.trash}</span>
+        <span>Empty Trash</span>
+      </button>
+    `;
   } else if (type === 'group') {
     const grp = groups.find(g => g.id === value);
     if (!grp) {
@@ -290,6 +380,30 @@ function renderViewHeader() {
   document.getElementById('btnAddLinkInGroup')?.addEventListener('click', () => {
     openLinkModal({ groupId: value });
   });
+  document.getElementById('trashRetentionSelect')?.addEventListener('change', async (e) => {
+    const days = Number(e.target.value);
+    await window.VaultStorage.updateSettings({ trashRetentionDays: days });
+    const purged = await window.VaultStorage.purgeExpiredTrash();
+    renderAll();
+    showMiniToast(purged > 0 ? `Updated retention · Purged ${purged} expired` : 'Trash retention updated');
+  });
+  document.getElementById('btnEmptyTrash')?.addEventListener('click', async () => {
+    const count = window.VaultStorage.getTrashedLinks().length;
+    if (!count) return;
+    let confirmed = false;
+    try {
+      confirmed = await invoke('confirm_dialog', {
+        title: 'Empty Trash',
+        message: `Permanently delete ${count} ${count === 1 ? 'link' : 'links'} in Trash? This cannot be undone.`
+      });
+    } catch {
+      confirmed = window.confirm(`Permanently delete ${count} links in Trash?`);
+    }
+    if (!confirmed) return;
+    await window.VaultStorage.emptyTrash();
+    renderAll();
+    showMiniToast('Trash emptied');
+  });
 }
 
 function renderFoldersGrid() {
@@ -300,10 +414,11 @@ function renderFoldersGrid() {
   section.classList.toggle('hidden', !showFolders);
   if (!showFolders) return;
 
-  const { groups, links } = window.VaultStorage.db;
+  const activeLinks = window.VaultStorage.getActiveLinks();
+  const { groups } = window.VaultStorage.db;
 
   const cardsHtml = groups.map((g) => {
-    const groupLinks = links.filter(l => l.groupId === g.id);
+    const groupLinks = activeLinks.filter(l => l.groupId === g.id);
     const previewThumbs = groupLinks
       .filter(l => l.thumbnailFile)
       .slice(0, 3)
@@ -329,9 +444,17 @@ function renderFoldersGrid() {
           </button>
         </div>
 
-        <div class="folder-visual">
-          <div class="folder-back-tab" style="background: ${esc(g.color)}"></div>
-          <div class="folder-body-plate" style="background: linear-gradient(135deg, ${esc(g.color)}e6, ${esc(g.color)}8c)">
+        <div class="folder-visual" style="--folder-color: ${esc(g.color)}">
+          <svg class="folder-back-svg" viewBox="0 0 160 96" preserveAspectRatio="none" aria-hidden="true">
+            <path d="M8,10 C8,4.5 12.5,0 18,0 L56,0 C61.5,0 65.5,3 69,7.5 L74,14 C75.5,16 78,17 81,17 L148,17 C154.6,17 160,22.4 160,29 L160,86 C160,91.5 155.5,96 150,96 L10,96 C4.5,96 0,91.5 0,86 L0,18 C0,13.6 3.6,10 8,10 Z" fill="${esc(g.color)}" />
+          </svg>
+          <div class="folder-back-shade"></div>
+          <div class="folder-paper-stack">
+            <span class="folder-paper folder-paper-back"></span>
+            <span class="folder-paper folder-paper-front"></span>
+          </div>
+          <div class="folder-front-pocket" style="background: linear-gradient(168deg, ${esc(g.color)}f2 0%, ${esc(g.color)}c4 100%)">
+            <div class="folder-pocket-sheen"></div>
             <div class="folder-glyph-circle">${glyph}</div>
             <div class="folder-mini-thumbs">${previewThumbs}</div>
           </div>
@@ -407,11 +530,19 @@ function renderFoldersGrid() {
 }
 
 function getFilteredLinks() {
-  const { links } = window.VaultStorage.db;
   const { type, value } = state.nav;
   const q = state.search.trim().toLowerCase();
 
-  let filtered = links.filter((link) => {
+  let source;
+  if (type === 'trash') {
+    source = window.VaultStorage.getTrashedLinks();
+  } else if (type === 'reminders') {
+    source = window.VaultStorage.getPendingReminders();
+  } else {
+    source = window.VaultStorage.getActiveLinks();
+  }
+
+  const filtered = source.filter((link) => {
     if (type === 'favorites' && !link.favorite) return false;
     if (type === 'inbox' && link.groupId) return false;
     if (type === 'group' && link.groupId !== value) return false;
@@ -437,7 +568,11 @@ function getFilteredLinks() {
   });
 
   const sorted = [...filtered];
-  if (state.sort === 'newest') sorted.sort((a, b) => b.createdAt - a.createdAt);
+  if (type === 'trash') {
+    sorted.sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0));
+  } else if (type === 'reminders' && state.sort === 'newest') {
+    sorted.sort((a, b) => (a.remindAt || 0) - (b.remindAt || 0));
+  } else if (state.sort === 'newest') sorted.sort((a, b) => b.createdAt - a.createdAt);
   else if (state.sort === 'oldest') sorted.sort((a, b) => a.createdAt - b.createdAt);
   else if (state.sort === 'title') sorted.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
   else if (state.sort === 'category') sorted.sort((a, b) => (a.categoryId || '').localeCompare(b.categoryId || ''));
@@ -450,12 +585,15 @@ function renderLinks() {
   const titleEl = document.getElementById('linksSectionTitle');
   const metaEl = document.getElementById('linksCountMeta');
   const viewMode = window.VaultStorage.db.settings.viewMode || 'grid';
+  const isTrash = state.nav.type === 'trash';
 
   document.getElementById('btnViewGrid').classList.toggle('active', viewMode === 'grid');
   document.getElementById('btnViewList').classList.toggle('active', viewMode === 'list');
 
   const items = getFilteredLinks();
-  titleEl.textContent = state.nav.type === 'overview' && !state.search.trim() ? 'Recent & Saved Links' : 'Links';
+  if (isTrash) titleEl.textContent = 'Deleted Links';
+  else if (state.nav.type === 'reminders') titleEl.textContent = 'Scheduled Reminders';
+  else titleEl.textContent = state.nav.type === 'overview' && !state.search.trim() ? 'Recent & Saved Links' : 'Links';
   metaEl.textContent = `${items.length} ${items.length === 1 ? 'item' : 'items'}`;
 
   container.className = viewMode === 'list' ? 'links-list' : 'links-grid';
@@ -463,19 +601,23 @@ function renderLinks() {
   if (items.length === 0) {
     const emptyMsg = state.search.trim()
       ? `No links matched "${esc(state.search)}".`
-      : state.nav.type === 'group'
-        ? 'This folder is empty. Paste or save a link directly into this folder!'
-        : 'Copy any link (YouTube, Instagram, X, GitHub, articles) and PinBox will capture it automatically — or click "Save Link".';
+      : isTrash
+        ? 'Trash is empty. Deleted links are kept here temporarily before auto-removal.'
+        : state.nav.type === 'reminders'
+          ? 'No reminders scheduled. Pick "Tomorrow" or "This Weekend" when saving any link!'
+          : state.nav.type === 'group'
+            ? 'This folder is empty. Paste or save a link directly into this folder!'
+            : 'Copy any link (YouTube, Instagram, X, GitHub, articles) and PinBox will capture it automatically — or click "Save Link".';
 
     container.innerHTML = `
       <div class="empty-state" style="grid-column: 1 / -1;">
-        <div class="empty-icon">${window.AppIcons.logo}</div>
-        <h3>No links here yet</h3>
+        <div class="empty-icon">${isTrash ? window.AppIcons.trash : state.nav.type === 'reminders' ? window.AppIcons.bell : window.AppIcons.logo}</div>
+        <h3>${isTrash ? 'Trash is empty' : state.nav.type === 'reminders' ? 'No active reminders' : 'No links here yet'}</h3>
         <p>${emptyMsg}</p>
-        <button class="btn btn-primary" id="btnEmptyAddLink">
+        ${isTrash ? '' : `<button class="btn btn-primary" id="btnEmptyAddLink">
           <span class="btn-icon">${window.AppIcons.plus}</span>
           <span>Save a Link</span>
-        </button>
+        </button>`}
       </div>
     `;
     document.getElementById('btnEmptyAddLink')?.addEventListener('click', () => {
@@ -491,9 +633,10 @@ function renderLinks() {
       const cat = getCategoryInfo(link.categoryId);
       const grp = link.groupId ? groupsMap.get(link.groupId) : null;
       const thumbSrc = link.thumbnailFile ? window.VaultStorage.getThumbUrl(link.thumbnailFile) : null;
+      const remLabel = !isTrash ? formatReminderLabel(link.remindAt, link.remindedAt) : '';
 
       return `
-        <div class="link-row" draggable="true" data-link-id="${esc(link.id)}">
+        <div class="link-row" draggable="${isTrash ? 'false' : 'true'}" data-link-id="${esc(link.id)}">
           <div class="link-row-thumb" data-open-url="${esc(link.url)}">
             ${thumbSrc
               ? `<img src="${esc(thumbSrc)}" alt="" loading="lazy" data-thumb-file="${esc(link.thumbnailFile)}" />`
@@ -508,18 +651,26 @@ function renderLinks() {
                 <span>${esc(cat.label)}${link.subType ? ' · ' + esc(link.subType) : ''}</span>
               </span>
               ${grp ? `<span class="folder-tag" data-jump-group="${esc(grp.id)}"><span class="folder-tag-dot" style="background:${esc(grp.color)}"></span>${esc(grp.name)}</span>` : ''}
+              ${remLabel ? `<span class="reminder-badge">${window.AppIcons.bell}<span>${esc(remLabel)}</span></span>` : ''}
+              ${isTrash ? `<span class="trash-badge">${esc(formatTrashRemaining(link.deletedAt))}</span>` : ''}
               ${link.reason ? `<span>· ${esc(link.reason)}</span>` : ''}
               <span>· ${esc(link.domain)}</span>
             </div>
           </div>
           <div class="link-actions">
-            <button class="icon-btn-sm ${link.favorite ? 'active' : ''}" data-fav-id="${esc(link.id)}" title="Favorite" style="${link.favorite ? 'color:#fbbf24' : ''}">
-              ${link.favorite ? window.AppIcons.starFilled : window.AppIcons.star}
-            </button>
-            <button class="icon-btn-sm" data-copy-url="${esc(link.url)}" title="Copy URL">${window.AppIcons.copy}</button>
-            <button class="icon-btn-sm" data-edit-id="${esc(link.id)}" title="Edit / Move">${window.AppIcons.edit}</button>
-            <button class="icon-btn-sm" data-open-url="${esc(link.url)}" title="Open in browser">${window.AppIcons.external}</button>
-            <button class="icon-btn-sm" data-del-id="${esc(link.id)}" title="Delete">${window.AppIcons.trash}</button>
+            <button class="icon-btn-sm" data-details-id="${esc(link.id)}" title="View Details">${window.AppIcons.eye}</button>
+            ${isTrash ? `
+              <button class="icon-btn-sm" data-restore-id="${esc(link.id)}" title="Restore from Trash">${window.AppIcons.restore}</button>
+              <button class="icon-btn-sm danger-icon" data-perm-del-id="${esc(link.id)}" title="Delete Permanently">${window.AppIcons.trash}</button>
+            ` : `
+              <button class="icon-btn-sm ${link.favorite ? 'active' : ''}" data-fav-id="${esc(link.id)}" title="Favorite" style="${link.favorite ? 'color:#fbbf24' : ''}">
+                ${link.favorite ? window.AppIcons.starFilled : window.AppIcons.star}
+              </button>
+              <button class="icon-btn-sm" data-copy-url="${esc(link.url)}" title="Copy URL">${window.AppIcons.copy}</button>
+              <button class="icon-btn-sm" data-edit-id="${esc(link.id)}" title="Edit / Move">${window.AppIcons.edit}</button>
+              <button class="icon-btn-sm" data-open-url="${esc(link.url)}" title="Open in browser">${window.AppIcons.external}</button>
+              <button class="icon-btn-sm" data-del-id="${esc(link.id)}" title="Move to Trash">${window.AppIcons.trash}</button>
+            `}
           </div>
         </div>
       `;
@@ -530,9 +681,10 @@ function renderLinks() {
       const grp = link.groupId ? groupsMap.get(link.groupId) : null;
       const thumbSrc = link.thumbnailFile ? window.VaultStorage.getThumbUrl(link.thumbnailFile) : null;
       const catBadgeText = link.subType ? `${cat.label} · ${link.subType}` : cat.label;
+      const remLabel = !isTrash ? formatReminderLabel(link.remindAt, link.remindedAt) : '';
 
       return `
-        <article class="link-card" draggable="true" data-link-id="${esc(link.id)}">
+        <article class="link-card" draggable="${isTrash ? 'false' : 'true'}" data-link-id="${esc(link.id)}">
           <div class="link-thumb-wrap" data-open-url="${esc(link.url)}">
             ${thumbSrc
               ? `<img class="link-thumb-img" src="${esc(thumbSrc)}" alt="" loading="lazy" data-thumb-file="${esc(link.thumbnailFile)}" />`
@@ -545,16 +697,18 @@ function renderLinks() {
               <span style="color:${esc(cat.color)}; display:inline-flex;">${getCategoryIcon(cat.id)}</span>
               <span>${esc(catBadgeText)}</span>
             </div>
-            <button class="link-fav-btn ${link.favorite ? 'active' : ''}" data-fav-id="${esc(link.id)}" title="Toggle Favorite">
+            ${isTrash ? '' : `<button class="link-fav-btn ${link.favorite ? 'active' : ''}" data-fav-id="${esc(link.id)}" title="Toggle Favorite">
               ${link.favorite ? window.AppIcons.starFilled : window.AppIcons.star}
-            </button>
+            </button>`}
             ${link.thumbnailBytes ? `<span class="link-lq-badge">LQ · ${formatBytes(link.thumbnailBytes)}</span>` : ''}
           </div>
 
           <div class="link-card-body">
             <div class="link-title" data-open-url="${esc(link.url)}" title="${esc(link.title)}">${esc(link.title)}</div>
-            ${link.reason ? `<div class="link-reason-pill" title="${esc(link.reason)}">${esc(link.reason)}</div>` : ''}
-            ${link.description ? `<div class="link-desc" title="${esc(link.description)}">${esc(link.description)}</div>` : ''}
+            ${remLabel ? `<div class="reminder-badge">${window.AppIcons.bell}<span>${esc(remLabel)}</span></div>` : ''}
+            ${isTrash ? `<div class="trash-badge">${esc(formatTrashRemaining(link.deletedAt))}</div>` : ''}
+            ${link.reason ? `<div class="link-reason-pill" data-details-id="${esc(link.id)}" title="Click for details">${esc(link.reason)}</div>` : ''}
+            ${link.description ? `<div class="link-desc" data-details-id="${esc(link.id)}" title="Click for details">${esc(link.description)}</div>` : ''}
 
             <div class="link-card-footer">
               <div class="link-meta-left">
@@ -565,12 +719,18 @@ function renderLinks() {
                     </span>`
                   : `<span class="link-date">${esc(link.domain)}</span>`
                 }
-                <span class="link-date">· ${formatRelativeTime(link.createdAt)}</span>
+                <span class="link-date">· ${formatRelativeTime(isTrash ? link.deletedAt : link.createdAt)}</span>
               </div>
               <div class="link-actions">
-                <button class="icon-btn-sm" data-copy-url="${esc(link.url)}" title="Copy link">${window.AppIcons.copy}</button>
-                <button class="icon-btn-sm" data-edit-id="${esc(link.id)}" title="Edit or move">${window.AppIcons.edit}</button>
-                <button class="icon-btn-sm" data-del-id="${esc(link.id)}" title="Delete">${window.AppIcons.trash}</button>
+                <button class="icon-btn-sm" data-details-id="${esc(link.id)}" title="View Details">${window.AppIcons.eye}</button>
+                ${isTrash ? `
+                  <button class="icon-btn-sm" data-restore-id="${esc(link.id)}" title="Restore">${window.AppIcons.restore}</button>
+                  <button class="icon-btn-sm danger-icon" data-perm-del-id="${esc(link.id)}" title="Delete Forever">${window.AppIcons.trash}</button>
+                ` : `
+                  <button class="icon-btn-sm" data-copy-url="${esc(link.url)}" title="Copy link">${window.AppIcons.copy}</button>
+                  <button class="icon-btn-sm" data-edit-id="${esc(link.id)}" title="Edit or move">${window.AppIcons.edit}</button>
+                  <button class="icon-btn-sm" data-del-id="${esc(link.id)}" title="Move to Trash">${window.AppIcons.trash}</button>
+                `}
               </div>
             </div>
           </div>
@@ -655,12 +815,40 @@ function bindLinkCardActions(container) {
     });
   });
 
+  container.querySelectorAll('[data-details-id]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const id = el.getAttribute('data-details-id');
+      if (id) openLinkDetailsModal(id);
+    });
+  });
+
   container.querySelectorAll('[data-del-id]').forEach((btn) => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       const id = btn.getAttribute('data-del-id');
-      await window.VaultStorage.deleteLink(id);
-      showMiniToast('Link deleted');
+      await window.VaultStorage.moveToTrash(id);
+      showMiniToast('Moved to Trash');
+      renderAll();
+    });
+  });
+
+  container.querySelectorAll('[data-restore-id]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const id = btn.getAttribute('data-restore-id');
+      await window.VaultStorage.restoreFromTrash(id);
+      showMiniToast('Restored from Trash');
+      renderAll();
+    });
+  });
+
+  container.querySelectorAll('[data-perm-del-id]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const id = btn.getAttribute('data-perm-del-id');
+      await window.VaultStorage.permanentlyDeleteLink(id);
+      showMiniToast('Permanently deleted');
       renderAll();
     });
   });
@@ -722,9 +910,16 @@ function renderCaptureToast() {
 
   const groupSelect = document.getElementById('captureQuickGroup');
   const currentGroup = state.nav.type === 'group' ? state.nav.value : '';
+  const suggestion = !currentGroup
+    ? window.LinkCategorizer.suggestFolderForLink(cap, window.VaultStorage.db.groups, window.VaultStorage.db.links)
+    : null;
+  const chosenGroup = currentGroup || suggestion?.groupId || '';
   groupSelect.innerHTML = `<option value="">Uncategorized</option>` +
     window.VaultStorage.db.groups
-      .map(g => `<option value="${esc(g.id)}" ${g.id === currentGroup ? 'selected' : ''}>${esc(g.name)}</option>`)
+      .map(g => {
+        const suffix = suggestion && suggestion.groupId === g.id ? ' (Suggested)' : '';
+        return `<option value="${esc(g.id)}" ${g.id === chosenGroup ? 'selected' : ''}>${esc(g.name)}${suffix}</option>`;
+      })
       .join('');
 
   toast.classList.remove('hidden');
@@ -799,7 +994,7 @@ function populateCategoryDropdown(selectedId) {
     .join('');
 }
 
-function renderModalFolderChips(selectedGroupId) {
+function renderModalFolderChips(selectedGroupId, suggestedGroupId = null) {
   state.selectedGroupInModal = selectedGroupId || null;
   const container = document.getElementById('modalFolderChips');
   const groups = window.VaultStorage.db.groups;
@@ -812,6 +1007,7 @@ function renderModalFolderChips(selectedGroupId) {
       <button type="button" class="folder-chip ${state.selectedGroupInModal === g.id ? 'selected' : ''}" data-chip-group="${esc(g.id)}">
         <span class="folder-chip-dot" style="background: ${esc(g.color)}"></span>
         <span>${esc(g.name)}</span>
+        ${suggestedGroupId === g.id ? `<span class="chip-suggest-tag">✨</span>` : ''}
       </button>
     `)
   ];
@@ -819,10 +1015,40 @@ function renderModalFolderChips(selectedGroupId) {
   container.innerHTML = chips.join('');
   container.querySelectorAll('[data-chip-group]').forEach((chip) => {
     chip.addEventListener('click', () => {
+      state.modalGroupUserPicked = true;
       const val = chip.getAttribute('data-chip-group') || null;
-      renderModalFolderChips(val);
+      renderModalFolderChips(val, suggestedGroupId);
     });
   });
+}
+
+function applyModalSmartSuggestion(meta, allowAutoSelect = true) {
+  const badge = document.getElementById('modalSuggestBadge');
+  if (!meta) {
+    badge?.classList.add('hidden');
+    return;
+  }
+  const suggestion = window.LinkCategorizer.suggestFolderForLink(
+    meta,
+    window.VaultStorage.db.groups,
+    window.VaultStorage.db.links
+  );
+  if (suggestion && badge) {
+    badge.textContent = `✨ Suggested: ${suggestion.groupName}`;
+    badge.title = suggestion.reason || '';
+    badge.classList.remove('hidden');
+    badge.onclick = () => {
+      state.modalGroupUserPicked = true;
+      renderModalFolderChips(suggestion.groupId, suggestion.groupId);
+    };
+    if (allowAutoSelect && !state.modalGroupUserPicked && !state.selectedGroupInModal) {
+      renderModalFolderChips(suggestion.groupId, suggestion.groupId);
+    } else {
+      renderModalFolderChips(state.selectedGroupInModal, suggestion.groupId);
+    }
+  } else {
+    badge?.classList.add('hidden');
+  }
 }
 
 function updateModalCategoryBadge(categoryId, subType = null) {
@@ -842,6 +1068,11 @@ function openLinkModal({ editLink = null, prefillUrl = '', prefillMeta = null, g
   const thumbMetaEl = document.getElementById('modalThumbMeta');
 
   state.modalDraftMeta = { imageUrl: '', fetchedForUrl: '' };
+  state.modalGroupUserPicked = Boolean(editLink || groupId || state.nav.type === 'group');
+  document.getElementById('modalSuggestBadge')?.classList.add('hidden');
+
+  const remPresetEl = document.getElementById('linkReminderPreset');
+  const remCustomEl = document.getElementById('linkReminderCustom');
 
   if (editLink) {
     titleEl.textContent = 'Edit Saved Link';
@@ -852,6 +1083,16 @@ function openLinkModal({ editLink = null, prefillUrl = '', prefillMeta = null, g
     document.getElementById('linkReasonInput').value = editLink.reason || '';
     document.getElementById('linkDescInput').value = editLink.description || '';
     document.getElementById('linkFavoriteInput').checked = Boolean(editLink.favorite);
+
+    if (editLink.remindAt && editLink.remindAt > 0) {
+      remPresetEl.value = 'custom';
+      remCustomEl.value = toLocalDateTimeInputValue(editLink.remindAt);
+      remCustomEl.classList.remove('hidden');
+    } else {
+      remPresetEl.value = 'none';
+      remCustomEl.value = '';
+      remCustomEl.classList.add('hidden');
+    }
 
     populateCategoryDropdown(editLink.categoryId);
     updateModalCategoryBadge(editLink.categoryId, editLink.subType);
@@ -879,6 +1120,9 @@ function openLinkModal({ editLink = null, prefillUrl = '', prefillMeta = null, g
     document.getElementById('linkReasonInput').value = '';
     document.getElementById('linkDescInput').value = prefillMeta?.description || '';
     document.getElementById('linkFavoriteInput').checked = false;
+    remPresetEl.value = 'none';
+    remCustomEl.value = '';
+    remCustomEl.classList.add('hidden');
 
     const defaultGroup = groupId ?? (state.nav.type === 'group' ? state.nav.value : null);
     renderModalFolderChips(defaultGroup);
@@ -887,6 +1131,7 @@ function openLinkModal({ editLink = null, prefillUrl = '', prefillMeta = null, g
       const catInfo = window.LinkCategorizer.categorizeUrl(prefillUrl);
       populateCategoryDropdown(catInfo.categoryId);
       updateModalCategoryBadge(catInfo.categoryId, catInfo.subType);
+      applyModalSmartSuggestion({ url: prefillUrl, ...catInfo, ...(prefillMeta || {}) }, !defaultGroup);
       if (prefillMeta?.imageUrl) {
         state.modalDraftMeta = { imageUrl: prefillMeta.imageUrl, fetchedForUrl: prefillUrl };
         thumbBox.innerHTML = `<img src="${esc(prefillMeta.imageUrl)}" alt="" />`;
@@ -941,6 +1186,7 @@ async function triggerModalMetadataFetch(rawUrl) {
     if (!descInput.value.trim() && meta.description) descInput.value = meta.description;
 
     state.modalDraftMeta = { imageUrl: meta.imageUrl || '', fetchedForUrl: url };
+    applyModalSmartSuggestion(meta, !state.modalGroupUserPicked);
 
     if (meta.imageUrl) {
       thumbBox.innerHTML = `<img src="${esc(meta.imageUrl)}" alt="" />`;
@@ -977,6 +1223,9 @@ async function handleLinkFormSubmit(e) {
     const description = document.getElementById('linkDescInput').value.trim();
     const favorite = document.getElementById('linkFavoriteInput').checked;
     const groupId = state.selectedGroupInModal || null;
+    const remPreset = document.getElementById('linkReminderPreset').value;
+    const remCustom = document.getElementById('linkReminderCustom').value;
+    const remindAt = window.LinkCategorizer.computeReminderTimestamp(remPreset, remCustom);
 
     const linkId = editId || ('lnk_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6));
 
@@ -1005,6 +1254,7 @@ async function handleLinkFormSubmit(e) {
         description,
         groupId,
         favorite,
+        remindAt,
         ...thumbUpdate
       });
       showMiniToast('Link updated');
@@ -1020,6 +1270,7 @@ async function handleLinkFormSubmit(e) {
         description,
         groupId,
         favorite,
+        remindAt,
         ...thumbUpdate
       });
       state.clipboard.dismissedUrl = url;
@@ -1157,6 +1408,101 @@ async function confirmDeleteGroup(groupId) {
   showMiniToast(`Deleted folder "${grp.name}"`);
 }
 
+// ---------- Link Details Modal ----------
+
+function openLinkDetailsModal(linkId) {
+  const link = window.VaultStorage.db.links.find(l => l.id === linkId);
+  if (!link) return;
+  state.activeDetailsId = link.id;
+
+  const cat = getCategoryInfo(link.categoryId);
+  const grp = link.groupId ? window.VaultStorage.db.groups.find(g => g.id === link.groupId) : null;
+  const thumbSrc = link.thumbnailFile ? window.VaultStorage.getThumbUrl(link.thumbnailFile) : null;
+
+  const badge = document.getElementById('detailsCatBadge');
+  badge.style.background = cat.bg;
+  badge.style.color = cat.color;
+  badge.innerHTML = `${getCategoryIcon(cat.id)}<span>${esc(cat.label)}${link.subType ? ' · ' + esc(link.subType) : ''}</span>`;
+  document.getElementById('detailsDomain').textContent = link.domain || '';
+
+  const favBtn = document.getElementById('btnDetailsFav');
+  favBtn.innerHTML = link.favorite ? window.AppIcons.starFilled : window.AppIcons.star;
+  favBtn.style.color = link.favorite ? '#fbbf24' : '';
+
+  const hero = document.getElementById('detailsHero');
+  if (thumbSrc) {
+    hero.innerHTML = `<img src="${esc(thumbSrc)}" alt="" data-thumb-file="${esc(link.thumbnailFile)}" />`;
+    hydrateFallbackThumbImages(hero);
+  } else {
+    hero.innerHTML = `
+      <div class="details-hero-fallback" style="background: linear-gradient(145deg, ${esc(cat.bg)}, rgba(15,23,42,0.5)); color: ${esc(cat.color)};">
+        ${getCategoryIcon(cat.id)}
+        <span>${esc(link.domain || cat.label)}</span>
+      </div>
+    `;
+  }
+
+  document.getElementById('detailsModalTitle').textContent = link.title || link.url;
+  const urlLink = document.getElementById('detailsUrlLink');
+  urlLink.textContent = link.url;
+  urlLink.title = link.url;
+
+  const reasonBox = document.getElementById('detailsReasonBox');
+  if (link.reason) {
+    reasonBox.textContent = `Note: ${link.reason}`;
+    reasonBox.classList.remove('hidden');
+  } else {
+    reasonBox.classList.add('hidden');
+  }
+
+  const descBox = document.getElementById('detailsDescBox');
+  if (link.description) {
+    descBox.textContent = link.description;
+    descBox.classList.remove('hidden');
+  } else {
+    descBox.classList.add('hidden');
+  }
+
+  const remText = link.remindAt ? formatReminderLabel(link.remindAt, link.remindedAt) : 'None';
+  const thumbText = link.thumbnailBytes
+    ? `${link.thumbnailWidth}×${link.thumbnailHeight} · ${formatBytes(link.thumbnailBytes)}`
+    : 'No cached thumbnail';
+
+  document.getElementById('detailsMetaGrid').innerHTML = `
+    <div class="details-meta-item">
+      <span class="details-meta-label">Folder Group</span>
+      <span class="details-meta-val">${grp ? esc(grp.name) : 'Uncategorized'}</span>
+    </div>
+    <div class="details-meta-item">
+      <span class="details-meta-label">Reminder</span>
+      <span class="details-meta-val">${esc(remText)}</span>
+    </div>
+    <div class="details-meta-item">
+      <span class="details-meta-label">Saved On</span>
+      <span class="details-meta-val">${new Date(link.createdAt).toLocaleString()}</span>
+    </div>
+    <div class="details-meta-item">
+      <span class="details-meta-label">Thumbnail Cache</span>
+      <span class="details-meta-val">${esc(thumbText)}</span>
+    </div>
+  `;
+
+  const isTrashed = Boolean(link.deletedAt);
+  const trashBtn = document.getElementById('btnDetailsTrash');
+  const restoreBtn = document.getElementById('btnDetailsRestore');
+  const editBtn = document.getElementById('btnDetailsEdit');
+  trashBtn.textContent = isTrashed ? 'Delete Forever' : 'Move to Trash';
+  restoreBtn.classList.toggle('hidden', !isTrashed);
+  editBtn.classList.toggle('hidden', isTrashed);
+
+  document.getElementById('detailsModalBackdrop').classList.remove('hidden');
+}
+
+function closeDetailsModal() {
+  state.activeDetailsId = null;
+  document.getElementById('detailsModalBackdrop')?.classList.add('hidden');
+}
+
 // ---------- Settings & Backup ----------
 
 async function openSettingsModal() {
@@ -1166,6 +1512,8 @@ async function openSettingsModal() {
   document.getElementById('setUnfocusedMode').value = s.unfocusedCaptureMode || 'notify';
   document.getElementById('setPopupPosition').value = s.popupPosition || 'bottom-right';
   document.getElementById('setMinimizeToTray').checked = Boolean(s.minimizeToTray);
+  document.getElementById('setGlobalHotkey').value = s.globalHotkey || 'Ctrl+Shift+P';
+  document.getElementById('setTrashRetention').value = String(s.trashRetentionDays ?? 15);
   document.getElementById('setThumbPreset').value = s.thumbPreset || 'low';
   document.getElementById('settingsDataPath').textContent = window.VaultStorage.dataDir || 'Local AppData';
   const startupEl = document.getElementById('setLaunchOnStartup');
@@ -1282,6 +1630,10 @@ async function toggleFullScreenMode() {
 
 async function setupCustomTitlebar() {
   const win = getAppWindow();
+  if (!win) {
+    document.getElementById('windowControls')?.classList.add('hidden');
+    return;
+  }
 
   const bindDrag = (el, excludeSelector = null) => {
     el?.addEventListener('mousedown', (e) => {
@@ -1398,6 +1750,16 @@ function bindEvents() {
   document.getElementById('btnSidebarNewGroup').addEventListener('click', () => openGroupModal(null));
   document.getElementById('btnAddGroupInline').addEventListener('click', () => openGroupModal(null));
 
+  // Smooth mouse-wheel horizontal scrolling for folder strip
+  const foldersGrid = document.getElementById('foldersGrid');
+  foldersGrid?.addEventListener('wheel', (e) => {
+    if (foldersGrid.scrollWidth <= foldersGrid.clientWidth) return;
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      e.preventDefault();
+      foldersGrid.scrollLeft += e.deltaY;
+    }
+  }, { passive: false });
+
   document.getElementById('btnPasteQuick').addEventListener('click', async () => {
     try {
       const txt = await invoke('read_clipboard_text');
@@ -1484,8 +1846,74 @@ function bindEvents() {
 
   document.getElementById('btnQuickNewGroupInModal').addEventListener('click', () => {
     openGroupModal(null, (created) => {
+      state.modalGroupUserPicked = true;
       renderModalFolderChips(created.id);
     });
+  });
+
+  document.getElementById('linkReminderPreset')?.addEventListener('change', (e) => {
+    const customEl = document.getElementById('linkReminderCustom');
+    if (e.target.value === 'custom') {
+      if (!customEl.value) {
+        customEl.value = toLocalDateTimeInputValue(Date.now() + 3600 * 1000);
+      }
+      customEl.classList.remove('hidden');
+    } else {
+      customEl.classList.add('hidden');
+    }
+  });
+
+  // Details Modal
+  document.getElementById('btnCloseDetailsModal')?.addEventListener('click', closeDetailsModal);
+  document.getElementById('detailsUrlLink')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    const link = window.VaultStorage.db.links.find(l => l.id === state.activeDetailsId);
+    if (link) invoke('open_external_url', { url: link.url }).catch(() => {});
+  });
+  document.getElementById('btnDetailsOpen')?.addEventListener('click', () => {
+    const link = window.VaultStorage.db.links.find(l => l.id === state.activeDetailsId);
+    if (link) invoke('open_external_url', { url: link.url }).catch(() => {});
+  });
+  document.getElementById('btnDetailsCopy')?.addEventListener('click', async () => {
+    const link = window.VaultStorage.db.links.find(l => l.id === state.activeDetailsId);
+    if (!link) return;
+    state.clipboard.lastText = link.url;
+    state.clipboard.dismissedUrl = link.url;
+    await invoke('write_clipboard_text', { text: link.url });
+    showMiniToast('Copied link to clipboard');
+  });
+  document.getElementById('btnDetailsFav')?.addEventListener('click', async () => {
+    const link = window.VaultStorage.db.links.find(l => l.id === state.activeDetailsId);
+    if (!link) return;
+    await window.VaultStorage.updateLink(link.id, { favorite: !link.favorite });
+    openLinkDetailsModal(link.id);
+    renderAll();
+  });
+  document.getElementById('btnDetailsEdit')?.addEventListener('click', () => {
+    const link = window.VaultStorage.db.links.find(l => l.id === state.activeDetailsId);
+    closeDetailsModal();
+    if (link) openLinkModal({ editLink: link });
+  });
+  document.getElementById('btnDetailsRestore')?.addEventListener('click', async () => {
+    const id = state.activeDetailsId;
+    if (!id) return;
+    await window.VaultStorage.restoreFromTrash(id);
+    closeDetailsModal();
+    renderAll();
+    showMiniToast('Restored from Trash');
+  });
+  document.getElementById('btnDetailsTrash')?.addEventListener('click', async () => {
+    const link = window.VaultStorage.db.links.find(l => l.id === state.activeDetailsId);
+    if (!link) return;
+    if (link.deletedAt) {
+      await window.VaultStorage.permanentlyDeleteLink(link.id);
+      showMiniToast('Permanently deleted');
+    } else {
+      await window.VaultStorage.moveToTrash(link.id);
+      showMiniToast('Moved to Trash');
+    }
+    closeDetailsModal();
+    renderAll();
   });
 
   document.getElementById('btnCloseGroupModal').addEventListener('click', closeGroupModal);
@@ -1535,6 +1963,24 @@ function bindEvents() {
   document.getElementById('setThumbPreset').addEventListener('change', async (e) => {
     await window.VaultStorage.updateSettings({ thumbPreset: e.target.value });
   });
+  document.getElementById('setGlobalHotkey')?.addEventListener('change', async (e) => {
+    const hotkey = e.target.value;
+    try {
+      await invoke('set_global_hotkey', { hotkey });
+      await window.VaultStorage.updateSettings({ globalHotkey: hotkey });
+      showMiniToast(hotkey === 'off' ? 'Global hotkey disabled' : `Hotkey set to ${hotkey}`);
+    } catch (err) {
+      e.target.value = window.VaultStorage.db.settings.globalHotkey || 'Ctrl+Shift+P';
+      showMiniToast(String(err || 'Could not register hotkey'));
+    }
+  });
+  document.getElementById('setTrashRetention')?.addEventListener('change', async (e) => {
+    const days = Number(e.target.value);
+    await window.VaultStorage.updateSettings({ trashRetentionDays: days });
+    const purged = await window.VaultStorage.purgeExpiredTrash();
+    renderAll();
+    showMiniToast(purged > 0 ? `Retention saved · Purged ${purged} expired` : 'Trash retention updated');
+  });
   document.getElementById('btnExportBackup').addEventListener('click', exportBackupJson);
   document.getElementById('btnImportBackup').addEventListener('click', importBackupJson);
 
@@ -1552,6 +1998,7 @@ function bindEvents() {
       closeLinkModal();
       closeGroupModal();
       closeSettingsModal();
+      closeDetailsModal();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       searchInput.focus();
@@ -1581,6 +2028,7 @@ function bindEvents() {
 }
 
 async function setupTauriEvents() {
+  if (!window.__TAURI__?.event?.listen) return;
   const { listen } = window.__TAURI__.event;
 
   await listen('pinbox:clipboard-captured', (event) => {
@@ -1603,7 +2051,7 @@ async function setupTauriEvents() {
   await listen('pinbox:clipboard-metadata', (event) => {
     const m = event?.payload;
     if (!m?.url) return;
-    if (window.VaultStorage.db.links.some(l => l.url === m.url)) return;
+    if (window.VaultStorage.getActiveLinks().some(l => l.url === m.url)) return;
     const cat = getCategoryInfo(m.categoryId);
     state.clipboard.activeCapture = {
       url: m.url,
@@ -1616,6 +2064,14 @@ async function setupTauriEvents() {
       imageUrl: m.imageUrl || ''
     };
     if (document.hasFocus()) renderCaptureToast();
+  });
+
+  await listen('pinbox:reminder-fired', async (event) => {
+    await window.VaultStorage.loadDb();
+    renderAll();
+    if (event?.payload?.title) {
+      showMiniToast(`Reminder: ${event.payload.title}`);
+    }
   });
 
   await listen('pinbox:link-saved', async (event) => {

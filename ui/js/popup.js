@@ -102,13 +102,43 @@ function setupDismissTimer() {
   arm();
 }
 
+function applySmartFolderSuggestion(payload) {
+  const groupSel = document.getElementById('popupGroup');
+  const hint = document.getElementById('popupSuggestHint');
+  if (!payload || !groupSel) return;
+
+  if (payload.defaultGroupId) {
+    groupSel.value = payload.defaultGroupId;
+    hint?.classList.add('hidden');
+    return;
+  }
+
+  const suggestion = window.LinkCategorizer.suggestFolderForLink(
+    payload,
+    window.VaultStorage.db.groups,
+    window.VaultStorage.db.links
+  );
+  if (suggestion && !groupSel.dataset.userChanged) {
+    groupSel.value = suggestion.groupId;
+    if (hint) {
+      hint.textContent = '✨ Auto';
+      hint.title = suggestion.reason || `Suggested: ${suggestion.groupName}`;
+      hint.classList.remove('hidden');
+    }
+  } else {
+    hint?.classList.add('hidden');
+  }
+}
+
 function loadCapturePayload(payload) {
   if (!payload) return;
   captureData = payload;
   const groupSel = document.getElementById('popupGroup');
-  if (captureData.defaultGroupId) {
-    groupSel.value = captureData.defaultGroupId;
-  }
+  delete groupSel.dataset.userChanged;
+  const remSel = document.getElementById('popupReminder');
+  if (remSel) remSel.value = 'none';
+
+  applySmartFolderSuggestion(captureData);
   renderPopupData();
 
   if (!captureData.imageUrl || captureData.title === 'Fetching link preview...') {
@@ -117,6 +147,7 @@ function loadCapturePayload(payload) {
       .then((fresh) => {
         if (captureData && captureData.url === targetUrl) {
           captureData = { ...captureData, ...fresh };
+          applySmartFolderSuggestion(captureData);
           renderPopupData();
         }
       })
@@ -131,7 +162,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   const popupHeader = document.getElementById('popupHeader');
   popupHeader?.addEventListener('mousedown', (e) => {
     if (e.button !== 0 || e.target.closest('#popupHeaderControls')) return;
-    window.__TAURI__.window.getCurrentWindow().startDragging().catch(() => {});
+    window.__TAURI__?.window?.getCurrentWindow?.().startDragging().catch(() => {});
   });
 
   await window.VaultStorage.init();
@@ -139,35 +170,52 @@ window.addEventListener('DOMContentLoaded', async () => {
   document.documentElement.setAttribute('data-theme', theme);
 
   const groupSel = document.getElementById('popupGroup');
+  groupSel.addEventListener('change', () => {
+    groupSel.dataset.userChanged = '1';
+    document.getElementById('popupSuggestHint')?.classList.add('hidden');
+  });
   groupSel.innerHTML =
     `<option value="">Uncategorized</option>` +
     window.VaultStorage.db.groups
       .map(g => `<option value="${esc(g.id)}">${esc(g.name)}</option>`)
       .join('');
 
-  try {
-    const pending = await window.__TAURI__.core.invoke('get_pending_popup_capture');
-    if (pending) {
-      loadCapturePayload(pending);
-    } else {
+  if (window.__TAURI__?.core?.invoke) {
+    try {
+      const pending = await window.__TAURI__.core.invoke('get_pending_popup_capture');
+      if (pending) {
+        loadCapturePayload(pending);
+      } else {
+        document.getElementById('popupDomainText').textContent = 'No link captured';
+      }
+    } catch {
       document.getElementById('popupDomainText').textContent = 'No link captured';
     }
-  } catch {
-    document.getElementById('popupDomainText').textContent = 'No link captured';
+  } else {
+    loadCapturePayload({
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      domain: 'youtube.com',
+      categoryId: 'youtube',
+      subType: 'Video',
+      title: 'Sample Quick-Save Preview',
+      description: 'Preview mode'
+    });
   }
 
-  await window.__TAURI__.event.listen('pinbox:popup-update', async (event) => {
-    closing = false;
-    document.getElementById('popupForm')?.classList.remove('leaving');
-    await window.VaultStorage.loadDb();
-    groupSel.innerHTML =
-      `<option value="">Uncategorized</option>` +
-      window.VaultStorage.db.groups
-        .map(g => `<option value="${esc(g.id)}">${esc(g.name)}</option>`)
-        .join('');
-    loadCapturePayload(event.payload);
-    startTimerFn?.();
-  });
+  if (window.__TAURI__?.event?.listen) {
+    await window.__TAURI__.event.listen('pinbox:popup-update', async (event) => {
+      closing = false;
+      document.getElementById('popupForm')?.classList.remove('leaving');
+      await window.VaultStorage.loadDb();
+      groupSel.innerHTML =
+        `<option value="">Uncategorized</option>` +
+        window.VaultStorage.db.groups
+          .map(g => `<option value="${esc(g.id)}">${esc(g.name)}</option>`)
+          .join('');
+      loadCapturePayload(event.payload);
+      startTimerFn?.();
+    });
+  }
 
   document.getElementById('btnPopupClose').addEventListener('click', closePopupWindow);
 
@@ -206,6 +254,9 @@ window.addEventListener('DOMContentLoaded', async () => {
       }
     }
 
+    const remPreset = document.getElementById('popupReminder')?.value || 'none';
+    const remindAt = window.LinkCategorizer.computeReminderTimestamp(remPreset);
+
     await window.VaultStorage.addLink({
       id: linkId,
       url: captureData.url,
@@ -216,6 +267,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       reason: '',
       description: captureData.description || '',
       groupId: groupSel.value || null,
+      remindAt,
       ...thumbData
     });
 

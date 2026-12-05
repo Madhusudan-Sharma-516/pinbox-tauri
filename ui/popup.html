@@ -179,6 +179,16 @@
       cursor: pointer;
       padding-right: 4px;
     }
+    .qs-suggest {
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 2px 6px;
+      border-radius: 99px;
+      flex-shrink: 0;
+      white-space: nowrap;
+    }
     .qs-save {
       height: 26px;
       padding: 0 14px;
@@ -249,6 +259,16 @@
 
     <div class="qs-row">
       <select id="popupGroup" title="Folder"></select>
+      <span id="popupSuggestHint" class="qs-suggest hidden" title="Smart folder suggestion"></span>
+    </div>
+
+    <div class="qs-row">
+      <select id="popupReminder" title="Remind me later">
+        <option value="none">No Reminder</option>
+        <option value="3h">Later Today (+3h)</option>
+        <option value="tomorrow">Tomorrow (9 AM)</option>
+        <option value="weekend">This Weekend</option>
+      </select>
       <button type="submit" class="qs-save" id="btnPopupSave">Save</button>
     </div>
 
