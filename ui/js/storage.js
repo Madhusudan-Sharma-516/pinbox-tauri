@@ -13,7 +13,7 @@ const DEFAULT_SETTINGS = {
   notifyWhenHidden: true,
   unfocusedCaptureMode: 'notify', // 'notify' (click opens popup) | 'popup' (open popup directly) | 'none'
   popupPosition: 'bottom-right',  // 'bottom-right' | 'bottom-left' | 'bottom-center'
-  minimizeToTray: false,
+  minimizeToTray: true,
   theme: 'dark',
   thumbPreset: 'low',
   viewMode: 'grid'

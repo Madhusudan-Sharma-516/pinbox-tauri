@@ -129,94 +129,29 @@ async function fetchLinkMetadata(rawUrl) {
   const url = window.LinkCategorizer.normalizeUrl(rawUrl);
   if (!url) throw new Error('Please enter a valid http/https URL.');
 
-  const catInfo = window.LinkCategorizer.categorizeUrl(url);
-  let title = '';
-  let description = '';
-  let imageUrl = '';
-
-  // 1. YouTube specialized fast extractor
-  if (catInfo.categoryId === 'youtube') {
-    const videoId = window.LinkCategorizer.extractYouTubeId(url);
-    if (videoId) {
-      imageUrl = `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`;
-    }
-    try {
-      const oembedRaw = await fetchTextSmart(
-        `https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`,
-        { maxTime: 7 }
-      );
-      if (oembedRaw) {
-        const data = JSON.parse(oembedRaw);
-        if (data.title) title = data.title;
-        if (data.author_name) description = `Channel: ${data.author_name}`;
-        if (!imageUrl && data.thumbnail_url) imageUrl = data.thumbnail_url;
-      }
-    } catch {
-      // Fall through to HTML OG scrape
-    }
+  try {
+    const meta = await window.__TAURI__.core.invoke('fetch_link_metadata', { url });
+    const cat = window.LinkCategorizer.CATEGORIES[meta.categoryId] || window.LinkCategorizer.CATEGORIES.web;
+    return {
+      url: meta.url || url,
+      categoryId: meta.categoryId || cat.id,
+      subType: meta.subType || null,
+      domain: meta.domain || window.LinkCategorizer.getHostname(url),
+      category: cat,
+      title: meta.title || buildFallbackTitle(url, { categoryId: cat.id, subType: meta.subType, domain: meta.domain }),
+      description: meta.description || '',
+      imageUrl: meta.imageUrl || ''
+    };
+  } catch (err) {
+    const catInfo = window.LinkCategorizer.categorizeUrl(url);
+    return {
+      url,
+      ...catInfo,
+      title: buildFallbackTitle(url, catInfo),
+      description: '',
+      imageUrl: ''
+    };
   }
-
-  // 2. X / Twitter specialized extractor (fxtwitter + oembed)
-  if (catInfo.categoryId === 'twitter' && !title) {
-    try {
-      const u = new URL(url);
-      const apiUrl = `https://api.fxtwitter.com${u.pathname}`;
-      const raw = await fetchTextSmart(apiUrl, { maxTime: 7 });
-      if (raw) {
-        const data = JSON.parse(raw);
-        if (data?.tweet) {
-          const author = data.tweet.author?.name ? `${data.tweet.author.name} (@${data.tweet.author.screen_name})` : 'X Post';
-          title = author;
-          description = data.tweet.text || '';
-          imageUrl =
-            data.tweet.media?.photos?.[0]?.url ||
-            data.tweet.media?.videos?.[0]?.thumbnail_url ||
-            data.tweet.author?.avatar_url ||
-            '';
-        }
-      }
-    } catch {
-      // Fallback below
-    }
-  }
-
-  // 3. Direct HTML OpenGraph scrape (also try crawler UA for Instagram)
-  if (!title || !imageUrl) {
-    const html = await fetchTextSmart(url, {
-      userAgent: catInfo.categoryId === 'instagram' ? 'facebookexternalhit/1.1' : BROWSER_UA,
-      maxTime: 9
-    });
-    const og = parseOpenGraph(html, url);
-    if (!title && og.title && !/^login\b/i.test(og.title)) title = og.title;
-    if (!description && og.description) description = og.description;
-    if (!imageUrl && og.imageUrl) imageUrl = og.imageUrl;
-  }
-
-  // 4. Microlink fallback if still missing thumbnail or title (great for Instagram/SPAs)
-  if (!imageUrl || !title) {
-    const ml = await fetchMicrolinkFallback(url);
-    if (ml) {
-      if (!title && ml.title && !/^login/i.test(ml.title)) title = ml.title;
-      if (!description && ml.description) description = ml.description;
-      if (!imageUrl && ml.imageUrl) imageUrl = ml.imageUrl;
-    }
-  }
-
-  if (!title) {
-    title = buildFallbackTitle(url, catInfo);
-  }
-
-  // Clean excessive whitespace
-  title = title.replace(/\s+/g, ' ').trim();
-  description = description.replace(/\s+/g, ' ').trim();
-
-  return {
-    url,
-    ...catInfo,
-    title,
-    description,
-    imageUrl
-  };
 }
 
 function compressImageBufferToLowQualityJpeg(arrayBuffer, presetKey = 'low') {

@@ -684,79 +684,13 @@ async function moveLinkToGroup(linkId, groupId) {
   if (grp) showMiniToast(`Saved inside "${grp.name}"`);
 }
 
-// ---------- Clipboard Auto-Capture ----------
+// ---------- Clipboard Auto-Capture (Driven by Rust Background Watcher) ----------
 
 async function initClipboardBaseline() {
   try {
     state.clipboard.lastText = (await invoke('read_clipboard_text')) || '';
   } catch {
     state.clipboard.lastText = '';
-  }
-}
-
-async function pollClipboardOnce() {
-  if (!window.VaultStorage.db.settings.autoCapture) return;
-
-  try {
-    const text = (await invoke('read_clipboard_text')) || '';
-    if (!text || text === state.clipboard.lastText) return;
-
-    state.clipboard.lastText = text;
-    const url = window.LinkCategorizer.extractUrlFromText(text);
-    if (!url || url === state.clipboard.dismissedUrl) return;
-
-    await handleCapturedUrl(url);
-  } catch {
-    // Ignore transient OS clipboard lock errors
-  }
-}
-
-async function handleCapturedUrl(url) {
-  const catInfo = window.LinkCategorizer.categorizeUrl(url);
-
-  if (window.VaultStorage.db.settings.autoOpenModal) {
-    openLinkModal({ prefillUrl: url });
-    return;
-  }
-
-  const unfocused = !document.hasFocus();
-  state.clipboard.activeCapture = {
-    url,
-    ...catInfo,
-    title: 'Fetching link preview...',
-    description: '',
-    imageUrl: ''
-  };
-
-  if (!unfocused) {
-    renderCaptureToast();
-  }
-
-  // Fetch metadata in background
-  try {
-    const meta = await window.LinkMetadata.fetchLinkMetadata(url);
-    if (state.clipboard.activeCapture && state.clipboard.activeCapture.url === url) {
-      state.clipboard.activeCapture = { ...state.clipboard.activeCapture, ...meta };
-      if (document.hasFocus()) renderCaptureToast();
-    }
-  } catch {
-    if (state.clipboard.activeCapture && state.clipboard.activeCapture.url === url) {
-      state.clipboard.activeCapture.title = catInfo.domain || url;
-      if (document.hasFocus()) renderCaptureToast();
-    }
-  }
-
-  // Background notification / Quick-Save popup when unfocused
-  if (unfocused && state.clipboard.activeCapture?.url === url) {
-    const mode = window.VaultStorage.db.settings.unfocusedCaptureMode || 'notify';
-    if (mode === 'popup') {
-      await openQuickSavePopup(state.clipboard.activeCapture);
-    } else if (mode === 'notify') {
-      const capSnapshot = { ...state.clipboard.activeCapture };
-      triggerClickableNotification(capSnapshot);
-    } else {
-      renderCaptureToast();
-    }
   }
 }
 
@@ -834,6 +768,7 @@ async function quickSaveCapturedLink() {
   });
 
   state.clipboard.dismissedUrl = cap.url;
+  invoke('set_dismissed_url', { url: cap.url }).catch(() => {});
   state.clipboard.activeCapture = null;
   btn.disabled = false;
   btn.innerHTML = `<span class="btn-icon">${window.AppIcons.check}</span><span>Quick Save</span>`;
@@ -843,8 +778,6 @@ async function quickSaveCapturedLink() {
 }
 
 function startClipboardWatcher() {
-  clearInterval(state.clipboard.pollingTimer);
-  state.clipboard.pollingTimer = setInterval(pollClipboardOnce, 850);
   updateWatcherUI();
 }
 
@@ -1090,6 +1023,7 @@ async function handleLinkFormSubmit(e) {
         ...thumbUpdate
       });
       state.clipboard.dismissedUrl = url;
+      invoke('set_dismissed_url', { url }).catch(() => {});
       if (state.clipboard.activeCapture?.url === url) {
         state.clipboard.activeCapture = null;
         renderCaptureToast();
@@ -1225,7 +1159,7 @@ async function confirmDeleteGroup(groupId) {
 
 // ---------- Settings & Backup ----------
 
-function openSettingsModal() {
+async function openSettingsModal() {
   const s = window.VaultStorage.db.settings;
   document.getElementById('setAutoCapture').checked = s.autoCapture;
   document.getElementById('setAutoOpenModal').checked = s.autoOpenModal;
@@ -1234,6 +1168,14 @@ function openSettingsModal() {
   document.getElementById('setMinimizeToTray').checked = Boolean(s.minimizeToTray);
   document.getElementById('setThumbPreset').value = s.thumbPreset || 'low';
   document.getElementById('settingsDataPath').textContent = window.VaultStorage.dataDir || 'Local AppData';
+  const startupEl = document.getElementById('setLaunchOnStartup');
+  if (startupEl) {
+    try {
+      startupEl.checked = await invoke('get_autostart_enabled');
+    } catch {
+      startupEl.checked = false;
+    }
+  }
   document.getElementById('settingsModalBackdrop').classList.remove('hidden');
 }
 
@@ -1472,7 +1414,9 @@ function bindEvents() {
 
   document.getElementById('btnDismissCapture').addEventListener('click', () => {
     if (state.clipboard.activeCapture) {
-      state.clipboard.dismissedUrl = state.clipboard.activeCapture.url;
+      const dismissed = state.clipboard.activeCapture.url;
+      state.clipboard.dismissedUrl = dismissed;
+      invoke('set_dismissed_url', { url: dismissed }).catch(() => {});
     }
     state.clipboard.activeCapture = null;
     renderCaptureToast();
@@ -1578,6 +1522,16 @@ function bindEvents() {
   document.getElementById('setMinimizeToTray').addEventListener('change', async (e) => {
     await window.VaultStorage.updateSettings({ minimizeToTray: e.target.checked });
   });
+  document.getElementById('setLaunchOnStartup')?.addEventListener('change', async (e) => {
+    const enabled = e.target.checked;
+    try {
+      await invoke('set_autostart_enabled', { enabled });
+      showMiniToast(enabled ? 'Will start in background with Windows' : 'Removed from Windows startup');
+    } catch {
+      e.target.checked = !enabled;
+      showMiniToast('Could not update startup setting');
+    }
+  });
   document.getElementById('setThumbPreset').addEventListener('change', async (e) => {
     await window.VaultStorage.updateSettings({ thumbPreset: e.target.value });
   });
@@ -1609,8 +1563,12 @@ function bindEvents() {
   });
 
   window.addEventListener('focus', async () => {
+    const prevCount = window.VaultStorage.db.links.length;
+    await window.VaultStorage.loadDb();
+    if (window.VaultStorage.db.links.length !== prevCount) {
+      renderAll();
+    }
     if (state.clipboard.activeCapture) {
-      await window.VaultStorage.loadDb();
       const capUrl = state.clipboard.activeCapture.url;
       if (window.VaultStorage.db.links.some(l => l.url === capUrl)) {
         state.clipboard.dismissedUrl = capUrl;
@@ -1619,12 +1577,46 @@ function bindEvents() {
       }
       renderCaptureToast();
     }
-    pollClipboardOnce();
   });
 }
 
 async function setupTauriEvents() {
   const { listen } = window.__TAURI__.event;
+
+  await listen('pinbox:clipboard-captured', (event) => {
+    const p = event?.payload;
+    if (!p?.url) return;
+    const cat = getCategoryInfo(p.categoryId);
+    state.clipboard.activeCapture = {
+      url: p.url,
+      categoryId: p.categoryId || cat.id,
+      subType: p.subType || null,
+      domain: p.domain || '',
+      category: cat,
+      title: 'Fetching link preview...',
+      description: '',
+      imageUrl: ''
+    };
+    if (document.hasFocus()) renderCaptureToast();
+  });
+
+  await listen('pinbox:clipboard-metadata', (event) => {
+    const m = event?.payload;
+    if (!m?.url) return;
+    if (window.VaultStorage.db.links.some(l => l.url === m.url)) return;
+    const cat = getCategoryInfo(m.categoryId);
+    state.clipboard.activeCapture = {
+      url: m.url,
+      categoryId: m.categoryId || cat.id,
+      subType: m.subType || null,
+      domain: m.domain || '',
+      category: cat,
+      title: m.title || m.domain || m.url,
+      description: m.description || '',
+      imageUrl: m.imageUrl || ''
+    };
+    if (document.hasFocus()) renderCaptureToast();
+  });
 
   await listen('pinbox:link-saved', async (event) => {
     await window.VaultStorage.loadDb();
