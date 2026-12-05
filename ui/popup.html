@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PinBox Quick Save</title>
+  <link rel="icon" type="image/png" href="/icons/appIcon.png" />
+  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    html, body {
+      overflow: hidden;
+      background: var(--bg-elevated);
+      font-size: 12px;
+    }
+    .qs {
+      position: relative;
+      height: 100vh;
+      width: 100vw;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 7px 8px 8px;
+      background:
+        radial-gradient(120% 80% at 0% 0%, var(--accent-soft), transparent 55%),
+        var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      overflow: hidden;
+      animation: qsIn 240ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    @keyframes qsIn {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: none; }
+    }
+    .qs.leaving {
+      animation: qsOut 160ms ease forwards;
+    }
+    @keyframes qsOut {
+      to { opacity: 0; transform: translateY(8px); }
+    }
+
+    .qs-top {
+      display: flex;
+      gap: 9px;
+      align-items: center;
+      min-width: 0;
+    }
+    .qs-thumb {
+      width: 18px;
+      height: 18px;
+      border-radius: 5px;
+      overflow: hidden;
+      flex-shrink: 0;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      display: grid;
+      place-items: center;
+    }
+    .qs-thumb img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .qs-thumb svg {
+      width: 11px;
+      height: 11px;
+    }
+    .qs-meta {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .qs-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      height: 20px;
+      user-select: none;
+      cursor: default;
+    }
+    .qs-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 7px 1px 6px;
+      border-radius: 99px;
+      font-size: 10.5px;
+      font-weight: 700;
+      flex-shrink: 0;
+      line-height: 16px;
+    }
+    .qs-badge svg {
+      width: 11px;
+      height: 11px;
+    }
+    .qs-domain {
+      flex: 1;
+      min-width: 0;
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .qs-ctrls {
+      display: flex;
+      gap: 1px;
+      margin-right: -3px;
+    }
+    .qs-ctrls button {
+      width: 22px;
+      height: 22px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      transition: background 120ms ease, color 120ms ease;
+    }
+    .qs-ctrls button:hover {
+      background: var(--bg-surface-hover);
+      color: var(--text-primary);
+    }
+    .qs-ctrls svg {
+      width: 12px;
+      height: 12px;
+    }
+
+    .qs input[type="text"],
+    .qs select {
+      width: 100%;
+      height: 26px;
+      padding: 0 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      font-size: 12px;
+      outline: none;
+      transition: border-color 120ms ease, box-shadow 120ms ease;
+    }
+    .qs input[type="text"]:focus,
+    .qs select:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+    .qs input.qs-title {
+      height: 20px;
+      padding: 0 4px;
+      margin-left: -4px;
+      width: calc(100% + 4px);
+      border-color: transparent;
+      background: transparent;
+      font-size: 12.5px;
+      font-weight: 650;
+      color: var(--text-primary);
+      text-overflow: ellipsis;
+    }
+    .qs input.qs-title:hover {
+      background: var(--bg-input);
+    }
+    .qs input.qs-title:focus {
+      background: var(--bg-input);
+      box-shadow: none;
+    }
+
+    .qs-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .qs-row select {
+      flex: 1;
+      min-width: 0;
+      cursor: pointer;
+      padding-right: 4px;
+    }
+    .qs-save {
+      height: 26px;
+      padding: 0 14px;
+      border: none;
+      border-radius: 7px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 650;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+      transition: background 120ms ease;
+    }
+    .qs-save:hover {
+      background: var(--accent-hover);
+    }
+    .qs-save:disabled {
+      opacity: 0.7;
+      cursor: default;
+    }
+    .qs-save kbd {
+      font-family: inherit;
+      font-size: 10px;
+      opacity: 0.7;
+    }
+
+    .qs-timer {
+      position: absolute;
+      left: 0;
+      bottom: 0;
+      height: 2px;
+      width: 100%;
+      background: var(--accent);
+      opacity: 0.7;
+      transform-origin: left center;
+      transform: scaleX(1);
+    }
+    .qs-timer.run {
+      transition: transform linear;
+      transform: scaleX(0);
+    }
+    .qs:hover .qs-timer,
+    .qs:focus-within .qs-timer {
+      opacity: 0;
+    }
+  </style>
+</head>
+<body>
+  <form class="qs" id="popupForm" autocomplete="off">
+    <div class="qs-head" id="popupHeader" data-tauri-drag-region>
+      <div class="qs-thumb" id="popupThumb"></div>
+      <span class="qs-badge" id="popupCatBadge">Link</span>
+      <span class="qs-domain" id="popupDomainText"></span>
+      <div class="qs-ctrls" id="popupHeaderControls">
+        <button type="button" id="btnPopupOpenMain" title="Open in PinBox">
+          <span id="popupOpenIcon"></span>
+        </button>
+        <button type="button" id="btnPopupClose" title="Dismiss (Esc)">
+          <span id="popupCloseIcon"></span>
+        </button>
+      </div>
+    </div>
+
+    <input type="text" id="popupTitle" placeholder="Title" spellcheck="false" />
+
+    <div class="qs-row">
+      <select id="popupGroup" title="Folder"></select>
+      <button type="submit" class="qs-save" id="btnPopupSave">Save</button>
+    </div>
+
+    <div class="qs-timer" id="popupTimer"></div>
+  </form>
+
+  <script src="/js/icons.js"></script>
+  <script src="/js/categorizer.js"></script>
+  <script src="/js/storage.js"></script>
+  <script src="/js/metadata.js"></script>
+  <script src="/js/popup.js"></script>
+</body>
+</html>

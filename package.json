@@ -1,0 +1,14 @@
+{
+  "name": "pinbox",
+  "version": "1.0.0",
+  "description": "PinBox — Modern desktop link organizer with automatic clipboard capture, social media categorization, folder card groups, and low-quality thumbnail caching built with Tauri.",
+  "private": true,
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

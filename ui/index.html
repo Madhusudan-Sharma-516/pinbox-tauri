@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PinBox — Smart Link &amp; Folder Organizer</title>
+  <link rel="icon" type="image/png" href="/icons/appIcon.png" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-brand" id="sidebarBrand" data-tauri-drag-region>
+        <div class="brand-logo" id="brandLogo">
+          <img src="/icons/appIcon.png" alt="PinBox" />
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">PinBox</span>
+          <span class="brand-sub">Desktop Link Organizer</span>
+        </div>
+      </div>
+
+      <!-- Clipboard Watcher Pill -->
+      <div class="watcher-card" id="watcherCard">
+        <div class="watcher-info">
+          <span class="watcher-dot" id="watcherDot"></span>
+          <div>
+            <div class="watcher-title">Auto-Capture</div>
+            <div class="watcher-status" id="watcherStatus">Listening for copied links</div>
+          </div>
+        </div>
+        <label class="switch" title="Toggle automatic clipboard link capture">
+          <input type="checkbox" id="toggleAutoCapture" checked />
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <nav class="sidebar-scroll">
+        <!-- Library Views -->
+        <div class="nav-section">
+          <div class="nav-heading">Library</div>
+          <button class="nav-item active" data-nav="overview">
+            <span class="nav-icon" data-icon="layers"></span>
+            <span class="nav-label">Overview &amp; Folders</span>
+            <span class="nav-count" id="countAllOverview">0</span>
+          </button>
+          <button class="nav-item" data-nav="all">
+            <span class="nav-icon" data-icon="logo"></span>
+            <span class="nav-label">All Saved Links</span>
+            <span class="nav-count" id="countAll">0</span>
+          </button>
+          <button class="nav-item" data-nav="favorites">
+            <span class="nav-icon" data-icon="star"></span>
+            <span class="nav-label">Favorites</span>
+            <span class="nav-count" id="countFavorites">0</span>
+          </button>
+          <button class="nav-item" data-nav="inbox">
+            <span class="nav-icon" data-icon="inbox"></span>
+            <span class="nav-label">Uncategorized</span>
+            <span class="nav-count" id="countInbox">0</span>
+          </button>
+        </div>
+
+        <!-- Folder Groups -->
+        <div class="nav-section">
+          <div class="nav-heading-row">
+            <span class="nav-heading">Folder Groups</span>
+            <button class="icon-btn-sm" id="btnSidebarNewGroup" title="Create new folder group">
+              <span data-icon="plus"></span>
+            </button>
+          </div>
+          <div id="sidebarGroups" class="nav-list"></div>
+        </div>
+
+        <!-- Auto-detected Social & Web Categories -->
+        <div class="nav-section">
+          <div class="nav-heading">Categories</div>
+          <div id="sidebarCategories" class="nav-list"></div>
+        </div>
+      </nav>
+
+      <!-- Sidebar Footer -->
+      <div class="sidebar-footer">
+        <div class="storage-pill" id="storageStats">0 links · 0 KB cached</div>
+        <div class="footer-actions">
+          <button class="icon-btn" id="btnThemeToggle" title="Toggle Dark / Light theme">
+            <span data-icon="sun" id="themeIcon"></span>
+          </button>
+          <button class="icon-btn" id="btnSettings" title="Settings &amp; Backup">
+            <span data-icon="settings"></span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-area">
+      <!-- Top Toolbar -->
+      <header class="topbar" id="appTopbar" data-tauri-drag-region>
+        <div class="topbar-left">
+          <div class="search-box" id="searchBox">
+            <span class="search-icon" data-icon="search"></span>
+            <input
+              type="text"
+              id="searchInput"
+              placeholder="Search links, descriptions, reasons, domains... (Ctrl+K)"
+              autocomplete="off"
+            />
+            <button class="search-clear hidden" id="btnClearSearch" title="Clear search">
+              <span data-icon="close"></span>
+            </button>
+          </div>
+        </div>
+
+        <div class="topbar-right" id="topbarControls">
+          <select id="sortSelect" class="select-control" title="Sort links">
+            <option value="newest">Newest first</option>
+            <option value="oldest">Oldest first</option>
+            <option value="title">Title A–Z</option>
+            <option value="category">By Category</option>
+          </select>
+
+          <div class="segmented" title="Switch layout">
+            <button class="seg-btn active" id="btnViewGrid" data-view="grid" title="Grid View">
+              <span data-icon="grid"></span>
+            </button>
+            <button class="seg-btn" id="btnViewList" data-view="list" title="List View">
+              <span data-icon="list"></span>
+            </button>
+          </div>
+
+          <button class="btn btn-secondary" id="btnPasteQuick" title="Read URL from clipboard right now">
+            <span class="btn-icon" data-icon="clipboard"></span>
+            <span>Paste Link</span>
+          </button>
+
+          <button class="btn btn-primary" id="btnNewLink" title="Add a link (Ctrl+N)">
+            <span class="btn-icon" data-icon="plus"></span>
+            <span>Save Link</span>
+          </button>
+        </div>
+
+        <div class="window-controls" id="windowControls">
+          <button class="win-btn" id="btnWinMin" title="Minimize">
+            <span data-icon="winMin"></span>
+          </button>
+          <button class="win-btn" id="btnWinMax" title="Maximize">
+            <span data-icon="winMax" id="winMaxIcon"></span>
+          </button>
+          <button class="win-btn win-btn-close" id="btnWinClose" title="Close">
+            <span data-icon="winClose"></span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Scrollable Content Canvas -->
+      <div class="content-scroll" id="contentScroll">
+        <!-- Dynamic Header / Breadcrumb Banner -->
+        <div class="view-header" id="viewHeader"></div>
+
+        <!-- Big Folder Cards Grid Section -->
+        <section class="section-block" id="foldersSection">
+          <div class="section-title-row">
+            <h2 class="section-title">Folder Groups</h2>
+            <button class="btn btn-ghost btn-sm" id="btnAddGroupInline">
+              <span class="btn-icon" data-icon="plus"></span>
+              <span>New Group</span>
+            </button>
+          </div>
+          <div class="folders-grid" id="foldersGrid"></div>
+        </section>
+
+        <!-- Saved Links Grid / List Section -->
+        <section class="section-block" id="linksSection">
+          <div class="section-title-row" id="linksSectionHeader">
+            <h2 class="section-title" id="linksSectionTitle">Saved Links</h2>
+            <span class="section-meta" id="linksCountMeta"></span>
+          </div>
+          <div id="linksContainer" class="links-grid"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Clipboard Auto-Capture Floating Toast -->
+  <div class="capture-toast hidden" id="captureToast" role="status" aria-live="polite">
+    <div class="capture-toast-header">
+      <div class="capture-badge">
+        <span class="capture-pulse"></span>
+        <span>Link Captured from Clipboard</span>
+      </div>
+      <button class="icon-btn-sm" id="btnDismissCapture" title="Dismiss">
+        <span data-icon="close"></span>
+      </button>
+    </div>
+
+    <div class="capture-body">
+      <div class="capture-thumb" id="captureThumb">
+        <div class="capture-thumb-placeholder" id="captureThumbFallback"></div>
+      </div>
+      <div class="capture-meta">
+        <div class="capture-cat-row" id="captureCatRow"></div>
+        <div class="capture-title" id="captureTitle">Fetching link preview...</div>
+        <div class="capture-url" id="captureUrl"></div>
+      </div>
+    </div>
+
+    <div class="capture-actions">
+      <select id="captureQuickGroup" class="select-control select-sm" title="Save into folder"></select>
+      <button class="btn btn-secondary btn-sm" id="btnCaptureEdit">Edit &amp; Save</button>
+      <button class="btn btn-primary btn-sm" id="btnCaptureSave">
+        <span class="btn-icon" data-icon="check"></span>
+        <span>Quick Save</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Save / Edit Link Modal -->
+  <div class="modal-backdrop hidden" id="linkModalBackdrop">
+    <div class="modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="linkModalTitle">
+      <div class="modal-header">
+        <h3 id="linkModalTitle">Save Link</h3>
+        <button class="icon-btn" id="btnCloseLinkModal" title="Close">
+          <span data-icon="close"></span>
+        </button>
+      </div>
+
+      <form id="linkForm" class="modal-body">
+        <input type="hidden" id="linkEditId" />
+
+        <div class="form-group">
+          <label for="linkUrlInput">Link URL <span class="req">*</span></label>
+          <div class="input-with-actions">
+            <input
+              type="url"
+              id="linkUrlInput"
+              placeholder="https://www.youtube.com/watch?v=... or instagram.com/..."
+              required
+            />
+            <button type="button" class="btn btn-secondary btn-sm" id="btnModalPaste">Paste</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnRefetchMeta" title="Fetch title, description &amp; thumbnail">
+              <span class="btn-icon" data-icon="refresh"></span>
+              <span>Fetch</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Live Preview & Category Strip -->
+        <div class="preview-card" id="modalPreviewCard">
+          <div class="preview-thumb-box" id="modalPreviewThumbBox">
+            <span class="preview-empty-icon" data-icon="image"></span>
+          </div>
+          <div class="preview-info">
+            <div class="preview-top-row">
+              <div class="cat-badge" id="modalCatBadge">Web Link</div>
+              <select id="linkCategorySelect" class="select-control select-xs" title="Override category"></select>
+            </div>
+            <div class="preview-status" id="modalFetchStatus">
+              Paste or type any link to auto-detect platform &amp; fetch thumbnail.
+            </div>
+            <div class="preview-thumb-meta" id="modalThumbMeta"></div>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group flex-1">
+            <label for="linkTitleInput">Title <span class="opt">(auto-detected or custom)</span></label>
+            <input type="text" id="linkTitleInput" placeholder="e.g., Awesome Tutorial or Article" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="linkReasonInput">Reason / Quick Note <span class="opt">(why are you saving this?)</span></label>
+          <input type="text" id="linkReasonInput" placeholder="e.g., UI inspiration, Watch this weekend, Recipe to try..." />
+        </div>
+
+        <div class="form-group">
+          <label for="linkDescInput">Description <span class="opt">(optional)</span></label>
+          <textarea id="linkDescInput" rows="3" placeholder="Add details or keep the auto-fetched description..."></textarea>
+        </div>
+
+        <div class="form-group">
+          <div class="label-row">
+            <label>Save Inside Folder Group</label>
+            <button type="button" class="link-btn" id="btnQuickNewGroupInModal">+ New Group</button>
+          </div>
+          <div class="folder-chips" id="modalFolderChips"></div>
+        </div>
+
+        <div class="modal-footer">
+          <label class="checkbox-label">
+            <input type="checkbox" id="linkFavoriteInput" />
+            <span>Mark as Favorite</span>
+          </label>
+          <div class="modal-footer-btns">
+            <button type="button" class="btn btn-secondary" id="btnCancelLinkModal">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="btnSubmitLink">
+              <span id="btnSubmitLinkText">Save Link</span>
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Create / Edit Folder Group Modal -->
+  <div class="modal-backdrop hidden" id="groupModalBackdrop">
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="groupModalTitle">
+      <div class="modal-header">
+        <h3 id="groupModalTitle">Create Folder Group</h3>
+        <button class="icon-btn" id="btnCloseGroupModal" title="Close">
+          <span data-icon="close"></span>
+        </button>
+      </div>
+
+      <form id="groupForm" class="modal-body">
+        <input type="hidden" id="groupEditId" />
+
+        <div class="form-group">
+          <label for="groupNameInput">Folder Name <span class="req">*</span></label>
+          <input type="text" id="groupNameInput" placeholder="e.g., Design Inspo, Cooking Reels, Dev Docs" required maxlength="40" />
+        </div>
+
+        <div class="form-group">
+          <label>Folder Color</label>
+          <div class="color-picker-row" id="groupColorPicker"></div>
+        </div>
+
+        <div class="form-group">
+          <label>Folder Icon</label>
+          <div class="glyph-picker-grid" id="groupGlyphPicker"></div>
+        </div>
+
+        <div class="modal-footer">
+          <div></div>
+          <div class="modal-footer-btns">
+            <button type="button" class="btn btn-secondary" id="btnCancelGroupModal">Cancel</button>
+            <button type="submit" class="btn btn-primary" id="btnSubmitGroup">Create Folder</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop hidden" id="settingsModalBackdrop">
+    <div class="modal modal-md" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3>Settings &amp; Storage</h3>
+        <button class="icon-btn" id="btnCloseSettingsModal" title="Close">
+          <span data-icon="close"></span>
+        </button>
+      </div>
+      <div class="modal-body settings-body">
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Auto-Capture Copied Links</div>
+            <div class="setting-desc">Automatically detect URLs copied to your system clipboard.</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="setAutoCapture" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Auto-Open Save Dialog on Copy</div>
+            <div class="setting-desc">Open the full Save Link window immediately instead of the corner toast.</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="setAutoOpenModal" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">When Copied While PinBox is in Background</div>
+            <div class="setting-desc">Show a clickable Windows notification or open the Quick-Save popup directly.</div>
+          </div>
+          <select id="setUnfocusedMode" class="select-control">
+            <option value="notify">Windows Notification (Click to Pop Up)</option>
+            <option value="popup">Open Quick-Save Popup Directly</option>
+            <option value="none">Silent (Toast inside app only)</option>
+          </select>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Quick-Save Popup Position</div>
+            <div class="setting-desc">Choose where the floating Quick-Save card appears on your screen.</div>
+          </div>
+          <div class="setting-btns">
+            <select id="setPopupPosition" class="select-control">
+              <option value="bottom-right">Bottom Right</option>
+              <option value="bottom-left">Bottom Left</option>
+              <option value="bottom-center">Bottom Center</option>
+            </select>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnTestPopup">Preview</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Close Button Minimizes to System Tray</div>
+            <div class="setting-desc">Keep PinBox running quietly in the tray to capture links anytime.</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="setMinimizeToTray" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Low-Quality Thumbnail Compression</div>
+            <div class="setting-desc">Automatically downscale and compress thumbnails locally to save space.</div>
+          </div>
+          <select id="setThumbPreset" class="select-control">
+            <option value="ultra">Ultra-Low (240px · 35% JPEG)</option>
+            <option value="low">Low Quality (360px · 45% JPEG)</option>
+            <option value="medium">Balanced (480px · 60% JPEG)</option>
+          </select>
+        </div>
+
+        <div class="setting-divider"></div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Local Data &amp; Thumbnail Cache</div>
+            <div class="setting-desc" id="settingsDataPath">Stored locally on disk</div>
+          </div>
+          <div class="setting-btns">
+            <button type="button" class="btn btn-secondary btn-sm" id="btnExportBackup">Export JSON</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnImportBackup">Import JSON</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- General Toast Feedback -->
+  <div class="mini-toast hidden" id="miniToast"></div>
+
+  <!-- App Modules -->
+  <script src="/js/icons.js"></script>
+  <script src="/js/categorizer.js"></script>
+  <script src="/js/storage.js"></script>
+  <script src="/js/metadata.js"></script>
+  <script src="/js/main.js"></script>
+</body>
+</html>
