@@ -115,6 +115,11 @@ fn sync_settings_from_json(state: &AppState, raw: &str) {
         return;
     };
 
+    let migrated = val
+        .get("tauriBackgroundMigrated")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
     if let Some(v) = s.get("autoCapture").and_then(|v| v.as_bool()) {
         guard.auto_capture = v;
     }
@@ -128,7 +133,7 @@ fn sync_settings_from_json(state: &AppState, raw: &str) {
         guard.popup_position = v.to_string();
     }
     if let Some(v) = s.get("minimizeToTray").and_then(|v| v.as_bool()) {
-        guard.minimize_to_tray = v;
+        guard.minimize_to_tray = if migrated { v } else { true };
     }
 }
 
@@ -860,6 +865,21 @@ pub fn run() {
             set_autostart_enabled,
             quit_app,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running PinBox Tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building PinBox Tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if code.is_none() {
+                    let keep_bg = app_handle
+                        .state::<AppState>()
+                        .settings
+                        .lock()
+                        .map(|g| g.minimize_to_tray)
+                        .unwrap_or(true);
+                    if keep_bg {
+                        api.prevent_exit();
+                    }
+                }
+            }
+        });
 }

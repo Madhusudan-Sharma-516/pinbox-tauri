@@ -33,6 +33,7 @@ class VaultStorage {
     this.blobCache = new Map();
     this.db = {
       version: 1,
+      tauriBackgroundMigrated: true,
       settings: { ...DEFAULT_SETTINGS },
       groups: [],
       links: []
@@ -55,12 +56,21 @@ class VaultStorage {
       const raw = await tauriInvoke('load_db_text');
       if (raw) {
         const parsed = JSON.parse(raw);
+        const alreadyMigrated = Boolean(parsed.tauriBackgroundMigrated);
         this.db = {
           version: 1,
-          settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) },
+          tauriBackgroundMigrated: true,
+          settings: {
+            ...DEFAULT_SETTINGS,
+            ...(parsed.settings || {}),
+            ...(alreadyMigrated ? {} : { minimizeToTray: true })
+          },
           groups: Array.isArray(parsed.groups) ? parsed.groups : [],
           links: Array.isArray(parsed.links) ? parsed.links : []
         };
+        if (!alreadyMigrated) {
+          await this.saveDb();
+        }
         return;
       }
     } catch (err) {
@@ -70,6 +80,7 @@ class VaultStorage {
     // First launch: seed helpful default folder cards
     this.db = {
       version: 1,
+      tauriBackgroundMigrated: true,
       settings: { ...DEFAULT_SETTINGS },
       groups: DEFAULT_GROUPS.map(g => ({ ...g })),
       links: []
