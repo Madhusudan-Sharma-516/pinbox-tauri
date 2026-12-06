@@ -21,7 +21,7 @@ const DEFAULT_SETTINGS = {
   viewMode: 'grid'
 };
 
-const hasTauri = () => Boolean(window.__TAURI__?.core?.invoke);
+const hasTauriRuntime = () => Boolean(window.__TAURI__?.core?.invoke);
 
 function tauriInvoke(cmd, args) {
   return window.__TAURI__.core.invoke(cmd, args);
@@ -125,7 +125,7 @@ class VaultStorage {
   }
 
   async init() {
-    if (!hasTauri()) {
+    if (!hasTauriRuntime()) {
       this.dataDir = 'Browser UI Preview (Demo Mode)';
       this.thumbsDir = '';
       this.dbPath = '';
@@ -147,7 +147,7 @@ class VaultStorage {
   }
 
   async loadDb() {
-    if (!hasTauri()) {
+    if (!hasTauriRuntime()) {
       try {
         const raw = localStorage.getItem(PREVIEW_STORAGE_KEY);
         if (raw) {
@@ -211,7 +211,7 @@ class VaultStorage {
 
   async saveDb() {
     const content = JSON.stringify(this.db, null, 2);
-    if (!hasTauri()) {
+    if (!hasTauriRuntime()) {
       try { localStorage.setItem(PREVIEW_STORAGE_KEY, content); } catch {}
       return;
     }
