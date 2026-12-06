@@ -444,17 +444,9 @@ function renderFoldersGrid() {
           </button>
         </div>
 
-        <div class="folder-visual" style="--folder-color: ${esc(g.color)}">
-          <svg class="folder-back-svg" viewBox="0 0 160 96" preserveAspectRatio="none" aria-hidden="true">
-            <path d="M8,10 C8,4.5 12.5,0 18,0 L56,0 C61.5,0 65.5,3 69,7.5 L74,14 C75.5,16 78,17 81,17 L148,17 C154.6,17 160,22.4 160,29 L160,86 C160,91.5 155.5,96 150,96 L10,96 C4.5,96 0,91.5 0,86 L0,18 C0,13.6 3.6,10 8,10 Z" fill="${esc(g.color)}" />
-          </svg>
-          <div class="folder-back-shade"></div>
-          <div class="folder-paper-stack">
-            <span class="folder-paper folder-paper-back"></span>
-            <span class="folder-paper folder-paper-front"></span>
-          </div>
-          <div class="folder-front-pocket" style="background: linear-gradient(168deg, ${esc(g.color)}f2 0%, ${esc(g.color)}c4 100%)">
-            <div class="folder-pocket-sheen"></div>
+        <div class="folder-visual">
+          <div class="folder-back-tab" style="background: ${esc(g.color)}"></div>
+          <div class="folder-body-plate" style="background: linear-gradient(135deg, ${esc(g.color)}e6, ${esc(g.color)}8c)">
             <div class="folder-glyph-circle">${glyph}</div>
             <div class="folder-mini-thumbs">${previewThumbs}</div>
           </div>
@@ -1749,16 +1741,6 @@ function bindEvents() {
   document.getElementById('btnNewLink').addEventListener('click', () => openLinkModal());
   document.getElementById('btnSidebarNewGroup').addEventListener('click', () => openGroupModal(null));
   document.getElementById('btnAddGroupInline').addEventListener('click', () => openGroupModal(null));
-
-  // Smooth mouse-wheel horizontal scrolling for folder strip
-  const foldersGrid = document.getElementById('foldersGrid');
-  foldersGrid?.addEventListener('wheel', (e) => {
-    if (foldersGrid.scrollWidth <= foldersGrid.clientWidth) return;
-    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-      e.preventDefault();
-      foldersGrid.scrollLeft += e.deltaY;
-    }
-  }, { passive: false });
 
   document.getElementById('btnPasteQuick').addEventListener('click', async () => {
     try {
