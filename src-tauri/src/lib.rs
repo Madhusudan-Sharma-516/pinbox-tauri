@@ -46,6 +46,9 @@ struct AppState {
     last_clipboard_text: Mutex<String>,
     dismissed_url: Mutex<String>,
     db_lock: Mutex<()>,
+    /// Epoch ms of the reminder wake-up currently registered with the OS
+    /// scheduler (0 = none registered, -1 = unknown / never synced).
+    scheduled_wakeup: Mutex<i64>,
 }
 
 #[derive(Serialize)]
@@ -505,6 +508,179 @@ async fn handle_background_captured_url(app: AppHandle, url: String) {
     }
 }
 
+// ---------- Reminder wake-ups while PinBox is fully closed ----------
+//
+// The in-process watcher only fires reminders while PinBox is running. To also
+// deliver them after the app was quit, we keep ONE Windows Task Scheduler task
+// ("PinBox\\ReminderWakeup") pointed at the earliest pending reminder. When it
+// fires, Windows launches PinBox silently (--minimized --reminder-wake); the
+// normal watcher then shows the notification and re-arms the task for the next
+// reminder. If PinBox is already running, single-instance swallows the launch.
+
+const REMINDER_TASK_NAME: &str = "PinBox\\ReminderWakeup";
+const REMINDER_WAKE_ARG: &str = "--reminder-wake";
+
+/// Earliest pending (future, not yet fired, not trashed) reminder in a db.json value.
+fn next_pending_reminder_ms(db: &serde_json::Value, now: i64) -> Option<i64> {
+    db.get("links")?
+        .as_array()?
+        .iter()
+        .filter(|l| l.get("deletedAt").and_then(|v| v.as_i64()).unwrap_or(0) <= 0)
+        .filter(|l| l.get("remindedAt").and_then(|v| v.as_i64()).unwrap_or(0) == 0)
+        .filter_map(|l| l.get("remindAt").and_then(|v| v.as_i64()))
+        .filter(|&t| t > now)
+        .min()
+}
+
+/// Epoch ms -> "YYYY-MM-DDTHH:MM:SSZ" (UTC), rounded UP to the next whole minute
+/// so the reminder is already due when the task launches PinBox.
+fn epoch_ms_to_utc_boundary(ms: i64) -> String {
+    let secs = (ms + 59_999).div_euclid(60_000) * 60;
+    let days = secs.div_euclid(86_400);
+    let sod = secs.rem_euclid(86_400);
+    // Howard Hinnant's civil_from_days
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:00Z",
+        sod / 3600,
+        (sod % 3600) / 60
+    )
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn build_reminder_task_xml(exe_path: &str, start_boundary_utc: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Shows your PinBox link reminders even when PinBox is closed.</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <TimeTrigger>
+      <StartBoundary>{start}</StartBoundary>
+      <Enabled>true</Enabled>
+    </TimeTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{exe}</Command>
+      <Arguments>--minimized {wake}</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"#,
+        start = start_boundary_utc,
+        exe = xml_escape(exe_path),
+        wake = REMINDER_WAKE_ARG
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn run_schtasks(args: &[&str]) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new("schtasks")
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// Register / move / remove the OS wake-up task so it matches the next pending
+/// reminder in `db_raw`. Cheap when nothing changed (no process is spawned).
+fn sync_reminder_wakeup(app: &AppHandle, db_raw: &str) {
+    let Ok(db) = serde_json::from_str::<serde_json::Value>(db_raw) else {
+        return;
+    };
+    let target = next_pending_reminder_ms(&db, now_epoch_ms()).unwrap_or(0);
+
+    let state = app.state::<AppState>();
+    {
+        let Ok(current) = state.scheduled_wakeup.lock() else {
+            return;
+        };
+        if *current == target {
+            return;
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    let ok = {
+        if target == 0 {
+            run_schtasks(&["/Delete", "/F", "/TN", REMINDER_TASK_NAME]);
+            true
+        } else {
+            let exe = std::env::current_exe()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let Ok((data_dir, _, _)) = pinbox_dirs(app) else {
+                return;
+            };
+            let xml_path = data_dir.join("reminder-task.xml");
+            let xml = build_reminder_task_xml(&exe, &epoch_ms_to_utc_boundary(target));
+            // Task Scheduler expects UTF-16LE with BOM for XML imports.
+            let mut bytes: Vec<u8> = vec![0xFF, 0xFE];
+            for u in xml.encode_utf16() {
+                bytes.extend_from_slice(&u.to_le_bytes());
+            }
+            let written = std::fs::write(&xml_path, bytes).is_ok();
+            let xml_str = xml_path.to_string_lossy().to_string();
+            written
+                && !exe.is_empty()
+                && run_schtasks(&["/Create", "/F", "/TN", REMINDER_TASK_NAME, "/XML", &xml_str])
+        }
+    };
+    #[cfg(not(target_os = "windows"))]
+    let ok = true;
+
+    if ok {
+        if let Ok(mut current) = state.scheduled_wakeup.lock() {
+            *current = target;
+        }
+    }
+}
+
+/// Run the sync off the UI / command thread (spawning schtasks takes ~100ms).
+fn sync_reminder_wakeup_async(app: &AppHandle, db_raw: String) {
+    let app = app.clone();
+    std::thread::spawn(move || sync_reminder_wakeup(&app, &db_raw));
+}
+
 fn check_due_reminders(app: &AppHandle) {
     let Ok((_, _, db_path)) = pinbox_dirs(app) else {
         return;
@@ -567,7 +743,8 @@ fn check_due_reminders(app: &AppHandle) {
 
         if changed {
             if let Ok(updated) = serde_json::to_string_pretty(&db) {
-                let _ = std::fs::write(&db_path, updated);
+                let _ = std::fs::write(&db_path, &updated);
+                sync_reminder_wakeup_async(app, updated);
             }
         }
         fired
@@ -691,7 +868,9 @@ fn save_db_text(app: AppHandle, state: State<AppState>, content: String) -> Resu
     let (_, _, db_path) = pinbox_dirs(&app)?;
     let _guard = state.db_lock.lock().map_err(|e| e.to_string())?;
     sync_settings_from_json(&state, &content);
-    std::fs::write(&db_path, content).map_err(|e| format!("Failed to write db.json: {e}"))
+    std::fs::write(&db_path, &content).map_err(|e| format!("Failed to write db.json: {e}"))?;
+    sync_reminder_wakeup_async(&app, content);
+    Ok(())
 }
 
 #[tauri::command]
@@ -937,7 +1116,12 @@ fn quit_app(app: AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // A scheduled reminder wake-up while PinBox is already running:
+            // the live watcher handles it, so don't pop the window open.
+            if args.iter().any(|a| a == REMINDER_WAKE_ARG) {
+                return;
+            }
             show_and_focus_main(app);
         }))
         .plugin(tauri_plugin_autostart::init(
@@ -965,12 +1149,15 @@ pub fn run() {
             last_clipboard_text: Mutex::new(String::new()),
             dismissed_url: Mutex::new(String::new()),
             db_lock: Mutex::new(()),
+            scheduled_wakeup: Mutex::new(-1),
         })
         .setup(|app| {
             // Load persisted settings from db.json before starting background watcher
             if let Ok((_, _, db_path)) = pinbox_dirs(app.handle()) {
                 if let Ok(raw) = std::fs::read_to_string(db_path) {
                     sync_settings_from_json(&app.state::<AppState>(), &raw);
+                    // Make sure the OS wake-up task matches the stored reminders
+                    sync_reminder_wakeup_async(app.handle(), raw);
                 }
             }
 
@@ -1033,7 +1220,7 @@ pub fn run() {
                 .build(app)?;
 
             // Show main window unless launched silently in background with --minimized
-            let start_minimized = std::env::args().any(|a| a == "--minimized");
+            let start_minimized = std::env::args().any(|a| a == "--minimized" || a == REMINDER_WAKE_ARG);
             if !start_minimized {
                 show_and_focus_main(app.handle());
             }
@@ -1108,4 +1295,31 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod reminder_wakeup_tests {
+    use super::*;
+
+    #[test]
+    fn utc_boundary_rounds_up_to_minute() {
+        // 2026-12-06T03:30:00Z = 1796527800000
+        assert_eq!(epoch_ms_to_utc_boundary(1_796_527_800_000), "2026-12-06T03:30:00Z");
+        assert_eq!(epoch_ms_to_utc_boundary(1_796_527_800_001), "2026-12-06T03:31:00Z");
+        assert_eq!(epoch_ms_to_utc_boundary(951_782_400_000), "2000-02-29T00:00:00Z");
+    }
+
+    #[test]
+    fn picks_earliest_pending_reminder() {
+        let db = serde_json::json!({"links": [
+            {"remindAt": 5000},
+            {"remindAt": 3000, "remindedAt": 10},
+            {"remindAt": 4000, "deletedAt": 99},
+            {"remindAt": 7000},
+            {"remindAt": 500},
+            {}
+        ]});
+        assert_eq!(next_pending_reminder_ms(&db, 1000), Some(5000));
+        assert_eq!(next_pending_reminder_ms(&db, 9000), None);
+    }
 }

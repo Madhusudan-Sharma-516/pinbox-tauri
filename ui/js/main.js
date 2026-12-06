@@ -444,9 +444,15 @@ function renderFoldersGrid() {
           </button>
         </div>
 
-        <div class="folder-visual">
-          <div class="folder-back-tab" style="background: ${esc(g.color)}"></div>
-          <div class="folder-body-plate" style="background: linear-gradient(135deg, ${esc(g.color)}e6, ${esc(g.color)}8c)">
+        <div class="folder-visual" style="--fc: ${esc(g.color)}">
+          <svg class="folder-back" viewBox="0 0 120 92" preserveAspectRatio="none" aria-hidden="true">
+            <path d="M0 14 Q0 4 10 4 L40 4 Q46 4 50 9 L54 14 Q57 17 62 17 L110 17 Q120 17 120 27 L120 82 Q120 92 110 92 L10 92 Q0 92 0 82 Z" />
+          </svg>
+          <div class="folder-papers">
+            <span class="folder-paper p1"></span>
+            <span class="folder-paper p2"></span>
+          </div>
+          <div class="folder-front">
             <div class="folder-glyph-circle">${glyph}</div>
             <div class="folder-mini-thumbs">${previewThumbs}</div>
           </div>
@@ -454,7 +460,7 @@ function renderFoldersGrid() {
 
         <div class="folder-card-meta">
           <span class="folder-card-name" title="${esc(g.name)}">${esc(g.name)}</span>
-          <span class="folder-card-count">${groupLinks.length}</span>
+          <span class="folder-card-count">${groupLinks.length} ${groupLinks.length === 1 ? 'link' : 'links'}</span>
         </div>
       </div>
     `;
@@ -463,7 +469,7 @@ function renderFoldersGrid() {
   const addNewCardHtml = `
     <div class="folder-card folder-card-new" id="btnNewFolderCard">
       <div class="folder-new-icon">${window.AppIcons.plus}</div>
-      <div class="folder-new-label">New Folder Group</div>
+      <div class="folder-new-label">New Folder</div>
     </div>
   `;
 
@@ -1742,6 +1748,25 @@ function bindEvents() {
   document.getElementById('btnSidebarNewGroup').addEventListener('click', () => openGroupModal(null));
   document.getElementById('btnAddGroupInline').addEventListener('click', () => openGroupModal(null));
 
+  // Folder strip: vertical mouse wheel scrolls horizontally, edge fades update
+  const foldersGrid = document.getElementById('foldersGrid');
+  const updateFolderFades = () => {
+    if (!foldersGrid) return;
+    const max = foldersGrid.scrollWidth - foldersGrid.clientWidth;
+    foldersGrid.classList.toggle('fade-left', foldersGrid.scrollLeft > 4);
+    foldersGrid.classList.toggle('fade-right', foldersGrid.scrollLeft < max - 4);
+  };
+  foldersGrid?.addEventListener('wheel', (e) => {
+    if (foldersGrid.scrollWidth <= foldersGrid.clientWidth) return;
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      e.preventDefault();
+      foldersGrid.scrollBy({ left: e.deltaY, behavior: 'auto' });
+    }
+  }, { passive: false });
+  foldersGrid?.addEventListener('scroll', updateFolderFades, { passive: true });
+  window.addEventListener('resize', updateFolderFades);
+  new MutationObserver(updateFolderFades).observe(foldersGrid, { childList: true });
+
   document.getElementById('btnPasteQuick').addEventListener('click', async () => {
     try {
       const txt = await invoke('read_clipboard_text');
@@ -2089,13 +2114,18 @@ async function setupTauriEvents() {
 // ---------- Boot ----------
 
 window.addEventListener('DOMContentLoaded', async () => {
-  hydrateStaticIcons();
-  await setupTauriEvents();
-  await setupCustomTitlebar();
-  await window.VaultStorage.init();
-  applyTheme(window.VaultStorage.db.settings.theme);
-  bindEvents();
-  await initClipboardBaseline();
-  renderAll();
-  startClipboardWatcher();
+  // Each boot step is isolated so one failure (e.g. a Tauri command error)
+  // can never leave the window blank without icons, folders or titlebar.
+  const step = async (name, fn) => {
+    try { await fn(); } catch (err) { console.error(`[PinBox] ${name} failed:`, err); }
+  };
+  await step('icons', () => hydrateStaticIcons());
+  await step('titlebar', () => setupCustomTitlebar());
+  await step('events', () => setupTauriEvents());
+  await step('storage', () => window.VaultStorage.init());
+  await step('theme', () => applyTheme(window.VaultStorage.db?.settings?.theme));
+  await step('bind', () => bindEvents());
+  await step('clipboard', () => initClipboardBaseline());
+  await step('render', () => renderAll());
+  await step('watcher', () => startClipboardWatcher());
 });
