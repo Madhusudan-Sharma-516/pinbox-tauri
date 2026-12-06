@@ -2089,13 +2089,18 @@ async function setupTauriEvents() {
 // ---------- Boot ----------
 
 window.addEventListener('DOMContentLoaded', async () => {
-  hydrateStaticIcons();
-  await setupTauriEvents();
-  await setupCustomTitlebar();
-  await window.VaultStorage.init();
-  applyTheme(window.VaultStorage.db.settings.theme);
-  bindEvents();
-  await initClipboardBaseline();
-  renderAll();
-  startClipboardWatcher();
+  // Each boot step is isolated so one failure (e.g. a Tauri command error)
+  // can never leave the window blank without icons, folders or titlebar.
+  const step = async (name, fn) => {
+    try { await fn(); } catch (err) { console.error(`[PinBox] ${name} failed:`, err); }
+  };
+  await step('icons', () => hydrateStaticIcons());
+  await step('titlebar', () => setupCustomTitlebar());
+  await step('events', () => setupTauriEvents());
+  await step('storage', () => window.VaultStorage.init());
+  await step('theme', () => applyTheme(window.VaultStorage.db?.settings?.theme));
+  await step('bind', () => bindEvents());
+  await step('clipboard', () => initClipboardBaseline());
+  await step('render', () => renderAll());
+  await step('watcher', () => startClipboardWatcher());
 });
